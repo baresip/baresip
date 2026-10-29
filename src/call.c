@@ -80,6 +80,7 @@ struct call {
 	uint32_t rtp_timeout_ms;  /**< RTP Timeout in [ms]                  */
 	uint32_t linenum;         /**< Line number from 1 to N              */
 	struct list custom_hdrs;  /**< List of custom headers if any        */
+	struct hash *extensions;  /**< SIP extensions specific to this call */
 
 	enum sdp_dir estadir;      /**< Established audio direction         */
 	enum sdp_dir estvdir;      /**< Established video direction         */
@@ -373,6 +374,8 @@ static void call_destructor(void *arg)
 	mem_deref(call->user_data);
 
 	list_flush(&call->custom_hdrs);
+	hash_flush(call->extensions);
+	mem_deref(call->extensions);
 }
 
 
@@ -741,6 +744,16 @@ static void call_decode_sip_autoanswer(struct call *call,
 }
 
 
+static int call_print_require(struct re_printf *pf, const struct call *call)
+{
+	if (!call || !pf)
+		return EINVAL;
+
+	sipext_print(pf, call->extensions, "Require");
+	return 0;
+}
+
+
 int call_streams_alloc(struct call *call)
 {
 	if (!call)
@@ -881,7 +894,9 @@ int call_alloc(struct call **callp, const struct config *cfg, struct list *lst,
 	call_decode_sip_autoanswer(call, msg);
 	call_decode_diverter(call, msg);
 
-	err = str_dup(&call->local_uri, local_uri);
+	err  = hash_alloc(&call->extensions, 16);
+	err |= ua_transfer_extensions(call->ua, call->extensions);
+	err |= str_dup(&call->local_uri, local_uri);
 	if (local_name)
 		err |= str_dup(&call->local_name, local_name);
 
@@ -1317,7 +1332,7 @@ int call_progress_dir(struct call *call, enum sdp_dir adir, enum sdp_dir vdir)
 			       account_rel100_mode(call->acc),
 			       desc, "Allow: %H\r\n%H",
 			       ua_print_allowed, call->ua,
-			       ua_print_require, call->ua);
+			       call_print_require, call);
 
 	call->progr_queued = (err == EAGAIN);
 	if (err)
@@ -2550,7 +2565,7 @@ int call_accept(struct call *call, struct sipsess_sock *sess_sock,
 			     sipsess_close_handler,
 			     call, "Allow: %H\r\n%H",
 			     ua_print_allowed, call->ua,
-			     ua_print_require, call->ua);
+			     call_print_require, call);
 
 	if (err) {
 		warning("call: sipsess_accept: %m\n", err);
@@ -2761,7 +2776,7 @@ static int send_invite(struct call *call)
 			      "Allow: %H\r\n%H%H%H%H",
 			      ua_print_allowed, call->ua,
 			      ua_print_supported, call->ua,
-			      ua_print_require, call->ua,
+			      call_print_require, call,
 			      call_print_replaces, call,
 			      custom_hdrs_print, &call->custom_hdrs);
 	if (err) {
