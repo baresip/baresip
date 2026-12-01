@@ -265,6 +265,8 @@ void jbuf_set_srate(struct jbuf *jb, uint32_t srate)
  *
  * @param jb  The jitter buffer.
  * @param id  Identifier.
+ *
+ * @return 0 if success, otherwise errorcode
  */
 int jbuf_set_id(struct jbuf *jb, const char *id)
 {
