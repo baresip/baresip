@@ -14,6 +14,7 @@ static void destructor(void *data)
 {
 	struct media_track *media = data;
 
+	tmr_cancel(&media->tmr_close);
 	list_unlink(&media->le);
 	mem_deref(media->u.p);
 }
@@ -30,6 +31,7 @@ struct media_track *media_track_add(struct list *lst,
 		return NULL;
 
 	media->kind = kind;
+	tmr_init(&media->tmr_close);
 	media->closeh = closeh;
 	media->arg = arg;
 
@@ -263,6 +265,14 @@ void mediatrack_summary(const struct media_track *media)
 }
 
 
+static void close_handler(void *arg)
+{
+	struct media_track *media = arg;
+
+	media->closeh(media->close_err, media->arg);
+}
+
+
 static void mnatconn_handler(struct stream *strm, void *arg)
 {
 	struct media_track *media = arg;
@@ -274,7 +284,9 @@ static void mnatconn_handler(struct stream *strm, void *arg)
 
 	err = stream_start_mediaenc(strm);
 	if (err) {
-		media->closeh(err, media->arg);
+		/* the stream is still used after this handler */
+		media->close_err = err;
+		tmr_start(&media->tmr_close, 0, close_handler, media);
 	}
 }
 

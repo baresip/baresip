@@ -2269,6 +2269,63 @@ int test_call_webrtc(void)
 }
 
 
+static void sha1_fingerprint_handler(enum bevent_ev ev,
+				     struct bevent *event, void *arg)
+{
+	struct ua *ua = arg;
+	struct call *call = bevent_get_call(event);
+	struct sdp_media *m;
+
+	if (ev != BEVENT_CALL_LOCAL_SDP || call_get_ua(call) != ua)
+		return;
+
+	/* dtls_srtp only takes SHA-256 */
+	m = stream_sdpmedia(audio_strm(call_audio(call)));
+	(void)sdp_media_set_lattr(m, true, "fingerprint", "SHA-1 %s",
+				  "00:11:22:33:44:55:66:77:88:99:"
+				  "aa:bb:cc:dd:ee:ff:00:11:22:33");
+}
+
+
+int test_call_mediaenc_mnat_error(void)
+{
+	struct fixture fix = {0}, *f = &fix;
+	int err;
+
+	mock_mnat_register(baresip_mnatl());
+
+	err = module_load(".", "dtls_srtp");
+	TEST_ERR(err);
+
+	fixture_init_prm(f, ";medianat=XNAT;mediaenc=dtls_srtp");
+	f->behaviour = BEHAVIOUR_ANSWER;
+	f->estab_action = ACTION_NOTHING;
+
+	err = bevent_register(sha1_fingerprint_handler, f->a.ua);
+	TEST_ERR(err);
+
+	err = ua_connect(f->a.ua, 0, NULL, f->buri, VIDMODE_OFF);
+	TEST_ERR(err);
+
+	err = re_main_timeout(5000);
+	TEST_ERR(err);
+	TEST_ERR(fix.err);
+
+	/* B starts dtls_srtp when the media NAT connects, and ends the call */
+	ASSERT_EQ(1, fix.b.n_closed);
+	ASSERT_EQ(1, fix.a.n_closed);
+	ASSERT_STREQ("mediaenc failed", fix.b.close_prm);
+
+ out:
+	bevent_unregister(sha1_fingerprint_handler);
+	fixture_close(f);
+	module_unload("dtls_srtp");
+	mock_mnat_unregister();
+
+	return err;
+}
+
+
 static int test_call_bundle_base(bool use_mnat, bool use_menc)
 {
 	struct fixture fix = {0}, *f = &fix;

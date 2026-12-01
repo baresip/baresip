@@ -475,6 +475,9 @@ struct media_track {
 	bool rtp;
 	bool rtcp;
 
+	struct tmr tmr_close;
+	int close_err;
+
 	mediatrack_close_h *closeh;
 	void *arg;
 };
