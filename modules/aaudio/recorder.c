@@ -34,6 +34,12 @@ struct ausrc_st {
 };
 
 
+/* owned by the restart, so that a cancel does not release st */
+struct restart {
+	struct ausrc_st *st;
+};
+
+
 static int open_recorder_stream(struct ausrc_st *st);
 
 
@@ -51,6 +57,9 @@ static void ausrc_destructor(void *arg)
 		AAudioStream_close(st->recorderStream);
 		st->recorderStream = NULL;
 	}
+
+	/* cancel a restart queued by the error callback during the close */
+	re_thread_async_cancel((intptr_t)st);
 
 	mem_deref(st->sampv);
 	st->rh = NULL;
@@ -98,7 +107,8 @@ static void ausrc_destructor(void *arg)
 
 
 static int restart_recorder_work(void *arg) {
-	struct ausrc_st *st = arg;
+	struct restart *rs = arg;
+	struct ausrc_st *st = rs->st;
 	aaudio_result_t result;
 
 	if (re_atomic_rlx(&st->shutdown)) {
@@ -123,8 +133,11 @@ static int restart_recorder_work(void *arg) {
 
 
 static void restart_recorder_done(int err, void *arg) {
-	struct ausrc_st *st = arg;
+	struct restart *rs = arg;
+	struct ausrc_st *st = rs->st;
 	aaudio_result_t result;
+
+	mem_deref(rs);
 
 	if (re_atomic_rlx(&st->shutdown)) {
 		re_atomic_rlx_set(&st->restarting, false);
@@ -150,6 +163,7 @@ static void restart_recorder_done(int err, void *arg) {
 static void errorCallback(AAudioStream *stream, void *userData,
 			  aaudio_result_t error) {
 	struct ausrc_st *st = userData;
+	struct restart *rs;
 	(void)error;
 	int res;
 
@@ -164,9 +178,20 @@ static void errorCallback(AAudioStream *stream, void *userData,
 				       re_memory_order_relaxed))
 			return;
 
+		rs = mem_zalloc(sizeof(*rs), NULL);
+		if (!rs) {
+			re_atomic_rlx_set(&st->restarting, false);
+			warning("aaudio: recorder: error queueing task: %m\n",
+				ENOMEM);
+			return;
+		}
+
+		rs->st = st;
+
 		res = re_thread_async_id((intptr_t)st, restart_recorder_work,
-					 restart_recorder_done, st);
+					 restart_recorder_done, rs);
 		if (res) {
+			mem_deref(rs);
 			re_atomic_rlx_set(&st->restarting, false);
 			warning("aaudio: recorder: error queueing task: %m\n",
 				res);
