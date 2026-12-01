@@ -95,7 +95,7 @@ static void event_handler(enum bevent_ev ev, struct bevent *event, void *arg)
 	else if (ua == f->c.ua)
 		ag = &f->c;
 	else {
-		warning("test: could not find agent/ua\n");
+		info("test: could not find agent/ua\n");
 		return;
 	}
 
