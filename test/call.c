@@ -2314,6 +2314,10 @@ int test_call_mediaenc_mnat_error(void)
 	if (!have_real_ip)
 		return 0;
 
+	/* the RX thread handles the ice and dtls sockets, see test_peerconn */
+	if (conf_config()->avt.rxmode == RECEIVE_MODE_THREAD)
+		return 0;
+
 	err  = module_load(".", "ice");
 	err |= module_load(".", "dtls_srtp");
 	TEST_ERR(err);
