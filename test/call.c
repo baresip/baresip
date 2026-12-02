@@ -2287,18 +2287,38 @@ static void sha1_fingerprint_handler(enum bevent_ev ev,
 }
 
 
+static bool real_ip_handler(const char *ifname, const struct sa *sa,
+			    void *arg)
+{
+	bool *have_real_ip = arg;
+	(void)ifname;
+
+	if (sa_is_loopback(sa) || sa_is_linklocal(sa))
+		return false;
+
+	*have_real_ip = true;
+
+	return true;
+}
+
+
 int test_call_mediaenc_mnat_error(void)
 {
 	struct fixture fix = {0}, *f = &fix;
+	bool have_real_ip = false;
 	char reason[64];
 	int err;
 
-	mock_mnat_register(baresip_mnatl());
+	/* ice does not use loopback addresses */
+	net_laddr_apply(baresip_network(), real_ip_handler, &have_real_ip);
+	if (!have_real_ip)
+		return 0;
 
-	err = module_load(".", "dtls_srtp");
+	err  = module_load(".", "ice");
+	err |= module_load(".", "dtls_srtp");
 	TEST_ERR(err);
 
-	fixture_init_prm(f, ";medianat=XNAT;mediaenc=dtls_srtp");
+	fixture_init_prm(f, ";medianat=ice;mediaenc=dtls_srtp");
 	f->behaviour = BEHAVIOUR_ANSWER;
 	f->estab_action = ACTION_NOTHING;
 
@@ -2308,11 +2328,11 @@ int test_call_mediaenc_mnat_error(void)
 	err = ua_connect(f->a.ua, 0, NULL, f->buri, VIDMODE_OFF);
 	TEST_ERR(err);
 
-	err = re_main_timeout(5000);
+	err = re_main_timeout(10000);
 	TEST_ERR(err);
 	TEST_ERR(fix.err);
 
-	/* B starts dtls_srtp when the media NAT connects, and ends the call */
+	/* B starts dtls_srtp when ICE connects, and ends the call */
 	ASSERT_EQ(1, fix.b.n_closed);
 	ASSERT_EQ(1, fix.a.n_closed);
 	re_snprintf(reason, sizeof(reason), "mediaenc failed %m", EPROTO);
@@ -2322,7 +2342,7 @@ int test_call_mediaenc_mnat_error(void)
 	bevent_unregister(sha1_fingerprint_handler);
 	fixture_close(f);
 	module_unload("dtls_srtp");
-	mock_mnat_unregister();
+	module_unload("ice");
 
 	return err;
 }
