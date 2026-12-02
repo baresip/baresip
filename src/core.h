@@ -354,7 +354,7 @@ void stream_enable_natpinhole(struct stream *strm, bool enable);
 void stream_open_natpinhole(struct stream *strm);
 void stream_stop_natpinhole(struct stream *strm);
 void stream_process_rtcp(struct stream *strm, struct rtcp_msg *msg);
-void stream_mnat_connected(struct stream *strm, const struct sa *raddr1,
+int  stream_mnat_connected(struct stream *strm, const struct sa *raddr1,
 			   const struct sa *raddr2);
 
 
@@ -475,9 +475,6 @@ struct media_track {
 	bool rtp;
 	bool rtcp;
 
-	struct tmr tmr_close;
-	int close_err;
-
 	mediatrack_close_h *closeh;
 	void *arg;
 };
@@ -522,7 +519,7 @@ int  rtprecv_get_ssrc(struct rtp_receiver *rx, uint32_t *ssrc);
 void rtprecv_enable_mux(struct rtp_receiver *rx, bool enable);
 int  rtprecv_debug(struct re_printf *pf, const struct rtp_receiver *rx);
 int  rtprecv_start_thread(struct rtp_receiver *rx);
-void rtprecv_mnat_connected_handler(const struct sa *raddr1,
+int  rtprecv_mnat_connected_handler(const struct sa *raddr1,
 				    const struct sa *raddr2, void *arg);
 int  rtprecv_start_rtcp(struct rtp_receiver *rx, const char *cname,
 			const struct sa *peer, bool pinhole);

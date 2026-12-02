@@ -150,15 +150,13 @@ static void pass_rtpestab_work(struct rtp_receiver *rx)
 }
 
 
-static void pass_mnat_work(struct rtp_receiver *rx, const struct sa *raddr1,
-			   const struct sa *raddr2)
+static int pass_mnat_work(struct rtp_receiver *rx, const struct sa *raddr1,
+			  const struct sa *raddr2)
 {
 	struct work *w;
 
-	if (!re_atomic_rlx(&rx->run)) {
-		stream_mnat_connected(rx->strm, raddr1, raddr2);
-		return;
-	}
+	if (!re_atomic_rlx(&rx->run))
+		return stream_mnat_connected(rx->strm, raddr1, raddr2);
 
 	w = mem_zalloc(sizeof(*w), work_destructor);
 	w->type = WORK_MNATCONNH;
@@ -167,6 +165,8 @@ static void pass_mnat_work(struct rtp_receiver *rx, const struct sa *raddr1,
 	sa_cpy(&w->u.mnat.raddr2, raddr2);
 
 	re_thread_async_main_id((intptr_t)rx, NULL, async_work_main, w);
+
+	return 0;
 }
 
 
@@ -537,14 +537,14 @@ void rtprecv_handle_rtcp(const struct sa *src, struct rtcp_msg *msg,
 }
 
 
-void rtprecv_mnat_connected_handler(const struct sa *raddr1,
-				     const struct sa *raddr2, void *arg)
+int rtprecv_mnat_connected_handler(const struct sa *raddr1,
+				   const struct sa *raddr2, void *arg)
 {
 	struct rtp_receiver *rx = arg;
 
 	MAGIC_CHECK(rx);
 
-	pass_mnat_work(rx, raddr1, raddr2);
+	return pass_mnat_work(rx, raddr1, raddr2);
 }
 
 
@@ -937,9 +937,9 @@ static void async_work_main(int err, void *arg)
 			rx->rtpestabh(rx->strm, rx->sessarg);
 			break;
 		case WORK_MNATCONNH:
-			stream_mnat_connected(rx->strm,
-					      &w->u.mnat.raddr1,
-					      &w->u.mnat.raddr2);
+			(void)stream_mnat_connected(rx->strm,
+						    &w->u.mnat.raddr1,
+						    &w->u.mnat.raddr2);
 			break;
 		default:
 			break;

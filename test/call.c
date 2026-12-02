@@ -2339,7 +2339,7 @@ int test_call_mediaenc_mnat_error(void)
 	/* B starts dtls_srtp when ICE connects, and ends the call */
 	ASSERT_EQ(1, fix.b.n_closed);
 	ASSERT_EQ(1, fix.a.n_closed);
-	re_snprintf(reason, sizeof(reason), "mediaenc failed %m", EPROTO);
+	re_snprintf(reason, sizeof(reason), "%m", EPROTO);
 	ASSERT_STREQ(reason, fix.b.close_prm);
 
  out:

@@ -14,7 +14,6 @@ static void destructor(void *data)
 {
 	struct media_track *media = data;
 
-	tmr_cancel(&media->tmr_close);
 	list_unlink(&media->le);
 	mem_deref(media->u.p);
 }
@@ -31,7 +30,6 @@ struct media_track *media_track_add(struct list *lst,
 		return NULL;
 
 	media->kind = kind;
-	tmr_init(&media->tmr_close);
 	media->closeh = closeh;
 	media->arg = arg;
 
@@ -265,29 +263,15 @@ void mediatrack_summary(const struct media_track *media)
 }
 
 
-static void close_handler(void *arg)
+static int mnatconn_handler(struct stream *strm, void *arg)
 {
 	struct media_track *media = arg;
-
-	media->closeh(media->close_err, media->arg);
-}
-
-
-static void mnatconn_handler(struct stream *strm, void *arg)
-{
-	struct media_track *media = arg;
-	int err;
 
 	info("mediatrack: ice connected (%s)\n", stream_name(strm));
 
 	media->ice_conn = true;
 
-	err = stream_start_mediaenc(strm);
-	if (err) {
-		/* the stream is still used after this handler */
-		media->close_err = err;
-		tmr_start(&media->tmr_close, 0, close_handler, media);
-	}
+	return stream_start_mediaenc(strm);
 }
 
 
