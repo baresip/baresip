@@ -56,6 +56,7 @@ struct call {
 	struct tmr tmr_answ;      /**< Timer for delayed answer             */
 	struct tmr tmr_reinv;     /**< Timer for outgoing re-INVITES        */
 	struct tmr tmr_close;     /**< Timer for a deferred close           */
+	int close_err;            /**< Error for the deferred close         */
 	bool remote_hold;         /**< True if remote has placed us on hold */
 	time_t time_start;        /**< Time when call started               */
 	time_t time_conn;         /**< Time when call initiated             */
@@ -206,13 +207,15 @@ static void close_handler(void *arg)
 {
 	struct call *call = arg;
 
-	call_event_handler(call, CALL_EVENT_CLOSED, "mediaenc failed");
+	call_event_handler(call, CALL_EVENT_CLOSED, "mediaenc failed %m",
+			   call->close_err);
 }
 
 
-static void mediaenc_failed(struct call *call)
+static void mediaenc_failed(struct call *call, int err)
 {
 	call_hangup(call, 488, "Not Acceptable Here");
+	call->close_err = err;
 	tmr_start(&call->tmr_close, 0, close_handler, call);
 }
 
@@ -522,7 +525,7 @@ static void stream_mnatconn_handler(struct stream *strm, void *arg)
 		err = stream_start_mediaenc(strm);
 		if (err) {
 			/* the stream is still used after this handler */
-			mediaenc_failed(call);
+			mediaenc_failed(call, err);
 		}
 		else if (stream_is_ready(strm)) {
 			stream_start_rtcp(strm);

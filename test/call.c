@@ -2290,6 +2290,7 @@ static void sha1_fingerprint_handler(enum bevent_ev ev,
 int test_call_mediaenc_mnat_error(void)
 {
 	struct fixture fix = {0}, *f = &fix;
+	char reason[64];
 	int err;
 
 	mock_mnat_register(baresip_mnatl());
@@ -2314,7 +2315,8 @@ int test_call_mediaenc_mnat_error(void)
 	/* B starts dtls_srtp when the media NAT connects, and ends the call */
 	ASSERT_EQ(1, fix.b.n_closed);
 	ASSERT_EQ(1, fix.a.n_closed);
-	ASSERT_STREQ("mediaenc failed", fix.b.close_prm);
+	re_snprintf(reason, sizeof(reason), "mediaenc failed %m", EPROTO);
+	ASSERT_STREQ(reason, fix.b.close_prm);
 
  out:
 	bevent_unregister(sha1_fingerprint_handler);
