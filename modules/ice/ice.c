@@ -15,18 +15,26 @@
  * This module enables ICE for NAT traversal. You can enable ICE
  * in your accounts file with the parameter ;medianat=ice.
  *
+ * The TURN server can be reached over UDP, TCP (turn:..?transport=tcp)
+ * or TLS (turns:..). TLS uses the sip_cafile, sip_capath and
+ * sip_verify_server settings to verify the server.
+ *
  */
 
 
 enum {
 	ICE_LAYER = 0,
-	LPREF_INIT = UINT16_MAX / 2
+	LPREF_INIT = UINT16_MAX / 2,
+	TURN_LIFETIME = 60,
+	TURN_CHANHDR_SIZE = 4
 };
 
 static struct {
 	enum ice_policy policy;
+	struct tls *tls;             /**< TLS context for turns: servers */
 } ice = {
-	ICE_POLICY_ALL
+	ICE_POLICY_ALL,
+	NULL
 };
 
 struct mnat_sess {
@@ -39,6 +47,9 @@ struct mnat_sess {
 	char lpwd[32];
 	uint64_t tiebrk;
 	bool turn;
+	int proto;                   /**< TURN transport, UDP or TCP     */
+	bool secure;                 /**< TURN over TLS                  */
+	char *host;                  /**< TURN server name, for TLS      */
 	bool offerer;
 	char *user;
 	char *pass;
@@ -55,6 +66,14 @@ struct mnat_media {
 		struct sa laddr;
 		unsigned id;
 		void *sock;
+
+		/* TURN over TCP or TLS */
+		struct turnc *turnc;
+		struct tcp_conn *tc;
+		struct tls_conn *tlsc;
+		struct udp_helper *uh;
+		struct mbuf *mb;             /**< TCP receive buffer      */
+		bool pending;                /**< TURN allocation pending */
 	} compv[2];
 	struct le le;
 	struct mnat_sess *sess;
@@ -183,6 +202,7 @@ static void turnc_handler(int err, uint16_t scode, const char *reason,
 		return;
 
 	--m->nstun;
+	comp->pending = false;
 
 	/* TURN failed, so we destroy the client */
 	if (err || scode) {
@@ -198,6 +218,11 @@ static void turnc_handler(int err, uint16_t scode, const char *reason,
 	if (scode) {
 		warning("{%u} TURN Client error: %u %s\n",
 			      comp->id, scode, reason);
+
+		/* a TURN server over TCP is no STUN server over UDP */
+		if (m->sess->proto == IPPROTO_TCP)
+			goto out;
+
 		err = send_binding_request(m, comp);
 		if (err)
 			goto out;
@@ -210,6 +235,10 @@ static void turnc_handler(int err, uint16_t scode, const char *reason,
 	err = icem_lcand_add_base(m->icem, ICE_CAND_TYPE_RELAY, comp->id, 0,
 				  NULL, ICE_TRANSP_UDP, relay);
 	if (err)
+		goto out;
+
+	/* the mapped address of a TCP allocation is no UDP srflx */
+	if (m->sess->proto == IPPROTO_TCP)
 		goto out;
 
 	lcand = icem_cand_find(icem_lcandl(m->icem), comp->id, NULL);
@@ -229,6 +258,280 @@ static void turnc_handler(int err, uint16_t scode, const char *reason,
 }
 
 
+/*
+ * TURN over TCP and TLS
+ *
+ * One TCP or TLS connection per component carries the allocation and the
+ * relayed traffic. A UDP helper below ICE takes what the component socket
+ * sends to a peer with a TURN channel, and data received from the relay is
+ * injected into the socket, so ICE, DTLS and RTP see an ordinary UDP socket.
+ */
+
+struct tcp_pkt {
+	struct comp *comp;
+	struct sa dst;
+	struct mbuf *mb;
+};
+
+
+static void tcp_pkt_destructor(void *arg)
+{
+	struct tcp_pkt *pkt = arg;
+
+	mem_deref(pkt->mb);
+}
+
+
+static void tcp_gather_failed(struct comp *comp, int err)
+{
+	struct mnat_media *m = comp->m;
+
+	if (!comp->pending)
+		return;
+
+	comp->pending = false;
+	--m->nstun;
+	call_gather_handler(err, m, 0, "");
+}
+
+
+/* Runs on the re thread */
+static void tcp_send_main(int err, void *arg)
+{
+	struct tcp_pkt *pkt = arg;
+	struct comp *comp = pkt->comp;
+	(void)err;
+
+	err = turnc_send(comp->turnc, &pkt->dst, pkt->mb);
+	if (err)
+		debug("ice: comp %u: TURN send to %J failed (%m)\n",
+		      comp->id, &pkt->dst, err);
+
+	mem_deref(pkt);
+}
+
+
+/*
+ * Audio is sent from its own thread, but the TCP and TLS connections may
+ * only be used on the re thread, so packets are passed to it. The copy
+ * also keeps the caller's mbuf intact: turnc_send() prepends a header and
+ * pads it, and STUN transactions resend their mbuf.
+ */
+static bool tcp_send_handler(int *err, struct sa *dst, struct mbuf *mb,
+			     void *arg)
+{
+	struct comp *comp = arg;
+	struct tcp_pkt *pkt;
+	size_t len;
+
+	/* relay what TURN over UDP relays, send the rest directly */
+	if (mb->pos < TURN_CHANHDR_SIZE ||
+	    !turnc_chan_exists(comp->turnc, dst))
+		return false;
+
+	pkt = mem_zalloc(sizeof(*pkt), tcp_pkt_destructor);
+	if (!pkt) {
+		*err = ENOMEM;
+		return true;
+	}
+
+	len = mbuf_get_left(mb);
+
+	pkt->comp = comp;
+	pkt->dst  = *dst;
+	pkt->mb   = mbuf_alloc(TURN_CHANHDR_SIZE + len);
+	if (!pkt->mb) {
+		*err = ENOMEM;
+		goto out;
+	}
+
+	pkt->mb->pos = pkt->mb->end = TURN_CHANHDR_SIZE;
+	*err = mbuf_write_mem(pkt->mb, mbuf_buf(mb), len);
+	if (*err)
+		goto out;
+
+	pkt->mb->pos = TURN_CHANHDR_SIZE;
+
+	*err = re_thread_async_main_id((intptr_t)comp, NULL,
+				       tcp_send_main, pkt);
+	if (!*err)
+		return true;
+
+ out:
+	mem_deref(pkt);
+
+	return true;
+}
+
+
+/*
+ * Injects relayed data into the socket. A copy, as the jitter buffer keeps
+ * the mbuf. Its headroom marks it as relayed, like data decapsulated by
+ * TURN over UDP: ICE answers a check with the same headroom, which sends
+ * the answer back through the relay.
+ */
+static void relay_recv(struct comp *comp, const struct sa *src,
+		       const struct mbuf *mb_data)
+{
+	struct mbuf *mb;
+	size_t len = mbuf_get_left(mb_data);
+
+	mb = mbuf_alloc(TURN_CHANHDR_SIZE + len);
+	if (!mb)
+		return;
+
+	mb->pos = mb->end = TURN_CHANHDR_SIZE;
+	if (!mbuf_write_mem(mb, mbuf_buf(mb_data), len)) {
+		mb->pos = TURN_CHANHDR_SIZE;
+		udp_recv_helper(comp->sock, src, mb, comp->uh);
+	}
+
+	mem_deref(mb);
+}
+
+
+static void tcp_recv_handler(struct mbuf *mb_pkt, void *arg)
+{
+	struct comp *comp = arg;
+	int err = 0;
+
+	/* re-assembly of STUN messages and ChannelData */
+	if (comp->mb) {
+		size_t pos = comp->mb->pos;
+
+		comp->mb->pos = comp->mb->end;
+		err = mbuf_write_mem(comp->mb,
+				     mbuf_buf(mb_pkt), mbuf_get_left(mb_pkt));
+		comp->mb->pos = pos;
+		if (err)
+			goto out;
+	}
+	else {
+		comp->mb = mem_ref(mb_pkt);
+	}
+
+	for (;;) {
+		size_t len, pos, end;
+		struct sa src;
+		uint16_t typ;
+
+		if (mbuf_get_left(comp->mb) < 4)
+			break;
+
+		typ = ntohs(mbuf_read_u16(comp->mb));
+		len = ntohs(mbuf_read_u16(comp->mb));
+		comp->mb->pos -= 4;
+
+		if (typ < 0x4000)
+			len += STUN_HEADER_SIZE;
+		else if (typ < 0x8000)
+			len += TURN_CHANHDR_SIZE;
+		else {
+			err = EBADMSG;
+			goto out;
+		}
+
+		if (mbuf_get_left(comp->mb) < len)
+			break;
+
+		pos = comp->mb->pos;
+		end = comp->mb->end;
+		comp->mb->end = pos + len;
+
+		if (!turnc_recv(comp->turnc, &src, comp->mb) &&
+		    mbuf_get_left(comp->mb)) {
+			relay_recv(comp, &src, comp->mb);
+		}
+
+		/* ChannelData over TCP is padded to 4 bytes */
+		while (len & 0x03)
+			++len;
+
+		comp->mb->pos = pos + len;
+		comp->mb->end = end;
+
+		if (comp->mb->pos >= comp->mb->end) {
+			comp->mb = mem_deref(comp->mb);
+			break;
+		}
+	}
+
+ out:
+	if (err) {
+		warning("ice: comp %u: TURN framing error (%m)\n",
+			comp->id, err);
+		comp->mb = mem_deref(comp->mb);
+	}
+}
+
+
+static void tcp_estab_handler(void *arg)
+{
+	struct comp *comp = arg;
+	struct mnat_media *m = comp->m;
+	int err;
+
+	info("ice: %s.%u: TURN over %s connected to %J\n",
+	     sdp_media_name(m->sdpm), comp->id,
+	     m->sess->secure ? "TLS" : "TCP", &m->sess->srv);
+
+	err = turnc_alloc(&comp->turnc, stun_conf(icem_stun(m->icem)),
+			  IPPROTO_TCP, comp->tc, 0, &m->sess->srv,
+			  m->sess->user, m->sess->pass,
+			  TURN_LIFETIME, turnc_handler, comp);
+	if (!err)
+		err = icem_set_turn_client(m->icem, comp->id, comp->turnc);
+	if (err)
+		tcp_gather_failed(comp, err);
+}
+
+
+static void tcp_close_handler(int err, void *arg)
+{
+	struct comp *comp = arg;
+	struct mnat_media *m = comp->m;
+
+	warning("ice: %s.%u: TURN over %s closed (%m)\n",
+		sdp_media_name(m->sdpm), comp->id,
+		m->sess->secure ? "TLS" : "TCP", err);
+
+	tcp_gather_failed(comp, err ? err : ECONNRESET);
+}
+
+
+static int cand_gather_relayed_tcp(struct mnat_media *m, struct comp *comp)
+{
+	int err;
+
+	err = udp_register_helper(&comp->uh, comp->sock, ICE_LAYER - 10,
+				  tcp_send_handler, NULL, comp);
+	if (err)
+		return err;
+
+	err = tcp_connect(&comp->tc, &m->sess->srv, tcp_estab_handler,
+			  tcp_recv_handler, tcp_close_handler, comp);
+	if (err)
+		return err;
+
+#ifdef USE_TLS
+	if (m->sess->secure) {
+		err = tls_start_tcp(&comp->tlsc, ice.tls, comp->tc, 0);
+		if (err)
+			return err;
+
+		err = tls_set_verify_server(comp->tlsc, m->sess->host);
+		if (err)
+			return err;
+	}
+#endif
+
+	comp->pending = true;
+	++m->nstun;
+
+	return 0;
+}
+
+
 static int cand_gather_relayed(struct mnat_media *m, struct comp *comp,
 			       const char *username, const char *password)
 {
@@ -236,10 +539,13 @@ static int cand_gather_relayed(struct mnat_media *m, struct comp *comp,
 	const int layer = ICE_LAYER - 10; /* below ICE stack */
 	int err;
 
+	if (m->sess->proto == IPPROTO_TCP)
+		return cand_gather_relayed_tcp(m, comp);
+
 	err = turnc_alloc(&turnc, stun_conf(icem_stun(m->icem)),
 			  IPPROTO_UDP, comp->sock, layer, &m->sess->srv,
 			  username, password,
-			  60, turnc_handler, comp);
+			  TURN_LIFETIME, turnc_handler, comp);
 	if (err)
 		return err;
 
@@ -319,6 +625,7 @@ static void session_destructor(void *arg)
 	mem_deref(sess->dnsq);
 	mem_deref(sess->user);
 	mem_deref(sess->pass);
+	mem_deref(sess->host);
 	mem_deref(sess->sdp);
 }
 
@@ -334,8 +641,18 @@ static void media_destructor(void *arg)
 	mem_deref(m->sdpm);
 	mem_deref(m->icem);
 	for (i=0; i<2; i++) {
-		mem_deref(m->compv[i].ct_gath);
-		mem_deref(m->compv[i].sock);
+		struct comp *comp = &m->compv[i];
+
+		if (comp->uh)
+			re_thread_async_main_cancel((intptr_t)comp);
+
+		mem_deref(comp->ct_gath);
+		mem_deref(comp->uh);
+		mem_deref(comp->turnc);
+		mem_deref(comp->tlsc);
+		mem_deref(comp->tc);
+		mem_deref(comp->mb);
+		mem_deref(comp->sock);
 	}
 }
 
@@ -488,6 +805,38 @@ static void tmr_async_handler(void *arg)
 }
 
 
+#ifdef USE_TLS
+static int tls_init(void)
+{
+	const struct config_sip *cfg = &conf_config()->sip;
+	int err;
+
+	if (ice.tls)
+		return 0;
+
+	err = tls_alloc(&ice.tls, TLS_METHOD_TLS, NULL, NULL);
+	if (err)
+		return err;
+
+	if (str_isset(cfg->cafile) || str_isset(cfg->capath)) {
+		err = tls_add_cafile_path(ice.tls,
+				str_isset(cfg->cafile) ? cfg->cafile : NULL,
+				str_isset(cfg->capath) ? cfg->capath : NULL);
+		if (err) {
+			warning("ice: TLS CA file/path failed (%m)\n", err);
+			ice.tls = mem_deref(ice.tls);
+			return err;
+		}
+	}
+
+	if (!cfg->verify_server)
+		tls_disable_verify_server(ice.tls);
+
+	return 0;
+}
+#endif
+
+
 static int session_alloc(struct mnat_sess **sessp,
 			 const struct mnat *mnat, struct dnsc *dnsc,
 			 int af, const struct stun_uri *srv,
@@ -497,6 +846,7 @@ static int session_alloc(struct mnat_sess **sessp,
 {
 	struct mnat_sess *sess;
 	const char *usage = NULL;
+	int proto = IPPROTO_UDP;
 	int err = 0;
 	(void)mnat;
 
@@ -505,7 +855,7 @@ static int session_alloc(struct mnat_sess **sessp,
 
 	if (srv) {
 		info("ice: new session with %s-server at %s (username=%s)\n",
-		     srv->scheme == STUN_SCHEME_TURN ? "TURN" : "STUN",
+		     srv->scheme == STUN_SCHEME_STUN ? "STUN" : "TURN",
 		     srv->host, user);
 
 		switch (srv->scheme) {
@@ -516,11 +866,25 @@ static int session_alloc(struct mnat_sess **sessp,
 
 		case STUN_SCHEME_TURN:
 			usage = stun_usage_relay;
+			proto = srv->proto;
 			break;
+
+#ifdef USE_TLS
+		case STUN_SCHEME_TURNS:
+			usage = stuns_usage_relay;
+			proto = IPPROTO_TCP;
+			err = tls_init();
+			if (err)
+				return err;
+			break;
+#endif
 
 		default:
 			return ENOTSUP;
 		}
+
+		if (proto != IPPROTO_UDP && proto != IPPROTO_TCP)
+			return EPROTONOSUPPORT;
 	}
 
 	sess = mem_zalloc(sizeof(*sess), session_destructor);
@@ -551,10 +915,17 @@ static int session_alloc(struct mnat_sess **sessp,
 		goto out;
 
 	if (srv) {
-		sess->turn = (srv->scheme == STUN_SCHEME_TURN);
+		sess->turn   = srv->scheme != STUN_SCHEME_STUN;
+		sess->secure = srv->scheme == STUN_SCHEME_TURNS;
+		sess->proto  = proto;
 
-		err = stun_server_discover(&sess->dnsq, dnsc,
-					   usage, stun_proto_udp,
+		err = str_dup(&sess->host, srv->host);
+		if (err)
+			goto out;
+
+		err = stun_server_discover(&sess->dnsq, dnsc, usage,
+					   proto == IPPROTO_TCP ?
+					   stun_proto_tcp : stun_proto_udp,
 					   af, srv->host, srv->port,
 					   dns_handler, sess);
 	}
@@ -1078,6 +1449,7 @@ static int module_init(void)
 static int module_close(void)
 {
 	mnat_unregister(&mnat_ice);
+	ice.tls = mem_deref(ice.tls);
 
 	return 0;
 }
