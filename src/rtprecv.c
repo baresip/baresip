@@ -924,7 +924,6 @@ static void async_work_main(int err, void *arg)
 {
 	struct work *w = arg;
 	struct rtp_receiver *rx = w->rx;
-	(void)err;
 
 	switch (w->type) {
 		case WORK_RTCP:
@@ -937,9 +936,11 @@ static void async_work_main(int err, void *arg)
 			rx->rtpestabh(rx->strm, rx->sessarg);
 			break;
 		case WORK_MNATCONNH:
-			(void)stream_mnat_connected(rx->strm,
+			err = stream_mnat_connected(rx->strm,
 						    &w->u.mnat.raddr1,
 						    &w->u.mnat.raddr2);
+			if (err)
+				stream_mnat_failed(rx->strm, err);
 			break;
 		default:
 			break;

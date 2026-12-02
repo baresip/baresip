@@ -523,6 +523,12 @@ int stream_mnat_connected(struct stream *strm, const struct sa *raddr1,
 }
 
 
+void stream_mnat_failed(struct stream *strm, int err)
+{
+	stream_close(strm, err);
+}
+
+
 static int sender_init(struct sender *tx)
 {
 	int err;
