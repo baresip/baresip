@@ -750,9 +750,13 @@ static int call_print_require(struct re_printf *pf, const struct call *call)
 		return EINVAL;
 
 	struct sipext_printf spf = { .pf = pf };
-	sipext_print(&spf, ua_extensions(call_get_ua(call)), "Require");
-	sipext_print(&spf, call->extensions, "Require");
-	return 0;
+	int err;
+	err  = sipext_print(&spf, ua_extensions(call_get_ua(call)), "Require");
+	err |= sipext_print(&spf, call->extensions, "Require");
+	if (spf.count)
+		err |= re_hprintf(pf, "\r\n");
+
+	return err;
 }
 
 

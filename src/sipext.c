@@ -76,13 +76,9 @@ static bool sipext_print_handler(struct le *le, void *arg)
 	if (!spf->count++)
 		spf->err |= re_hprintf(spf->pf, "%s: ", ext->header);
 	else
-		spf->err |= re_hprintf(spf->pf, ", ");
+		spf->err |= re_hprintf(spf->pf, ",");
 
 	spf->err |= re_hprintf(spf->pf, "%s", ext->name);
-
-	if (!le->next)
-		spf->err |= re_hprintf(spf->pf, "\r\n");
-
 	return spf->err ? true : false;
 }
 
@@ -124,7 +120,7 @@ int sipext_add(struct hash *h, const char *header, const char *name, bool keep)
 	ext->header = header;
 	ext->name = name;
 	ext->keep   = keep;
-	hash_append(h, hash_joaat_str(header), &ext->le, ext);
+	hash_append(h, hash_joaat_str(name), &ext->le, ext);
 
 	return 0;
 }
@@ -197,5 +193,9 @@ int  sipext_print_supported(struct re_printf *pf, const struct hash *h)
 		return 0;
 
 	struct sipext_printf spf = { .pf = pf };
-	return sipext_print(&spf, h, "Supported");
+	int err = sipext_print(&spf, h, "Supported");
+	if (spf.count)
+		err |= re_hprintf(pf, "\r\n");
+
+	return err;
 }
