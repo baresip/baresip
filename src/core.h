@@ -158,16 +158,24 @@ struct sipext {
 };
 
 
+struct sipext_printf {
+	struct re_printf *pf;
+	int count;
+	int err;
+};
+
+
 int  sipext_add(struct hash *h, const char *header, const char *name,
 		bool keep);
 void sipext_remove(struct hash *h, const char *header, const char *name);
 void sipext_apply(const struct hash *h, const char *header, list_apply_h *ah,
 		  void *arg);
-int  sipext_print(struct re_printf *pf, const struct hash *h,
+int  sipext_print(struct sipext_printf *spf, const struct hash *h,
 		  const char *header);
 
 int  sipext_transfer(struct hash *htar, struct hash *hsrc);
 bool sipext_supported(const struct hash *h, const struct pl *name);
+int  sipext_print_supported(struct re_printf *pf, const struct hash *h);
 
 /*
  * Call Control
@@ -396,6 +404,7 @@ void sipsess_conn_handler(const struct sip_msg *msg, void *arg);
 bool ua_catchall(struct ua *ua);
 int uas_req_auth(struct ua *ua, const struct sip_msg *msg);
 int ua_transfer_extensions(struct ua *ua, struct hash *h);
+struct hash *ua_extensions(const struct ua *ua);
 
 /*
  * User-Agent Group

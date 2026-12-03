@@ -120,6 +120,12 @@ void ua_remove_extension(struct ua *ua, const char *extension)
 }
 
 
+struct hash *ua_extensions(const struct ua *ua)
+{
+	return ua ? ua->extensions : NULL;
+}
+
+
 static int create_register_clients(struct ua *ua)
 {
 	int err = 0;
@@ -2055,7 +2061,7 @@ int ua_print_supported(struct re_printf *pf, const struct ua *ua)
 	if (!ua)
 		return 0;
 
-	return sipext_print(pf, ua->extensions, "Supported");
+	return sipext_print_supported(pf, ua->extensions);
 }
 
 

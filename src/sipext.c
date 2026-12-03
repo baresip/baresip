@@ -29,13 +29,6 @@ struct sipext_list_arg {
 };
 
 
-struct sipext_print_arg {
-	struct re_printf *pf;
-	int count;
-	int err;
-};
-
-
 static void destructor(void *arg)
 {
 	struct sipext *ext = arg;
@@ -78,19 +71,19 @@ static bool sipext_remove_handler(struct le *le, void *arg)
 static bool sipext_print_handler(struct le *le, void *arg)
 {
 	struct sipext *ext = le->data;
-	struct sipext_print_arg *epa = arg;
+	struct sipext_printf *spf = arg;
 
-	if (!epa->count++)
-		epa->err |= re_hprintf(epa->pf, "%s: ", ext->header);
+	if (!spf->count++)
+		spf->err |= re_hprintf(spf->pf, "%s: ", ext->header);
 	else
-		epa->err |= re_hprintf(epa->pf, ", ");
+		spf->err |= re_hprintf(spf->pf, ", ");
 
-	epa->err |= re_hprintf(epa->pf, "%s", ext->name);
+	spf->err |= re_hprintf(spf->pf, "%s", ext->name);
 
 	if (!le->next)
-		epa->err |= re_hprintf(epa->pf, "\r\n");
+		spf->err |= re_hprintf(spf->pf, "\r\n");
 
-	return epa->err ? true : false;
+	return spf->err ? true : false;
 }
 
 
@@ -158,12 +151,11 @@ void sipext_apply(const struct hash *h, const char *header, list_apply_h *ah,
 }
 
 
-int sipext_print(struct re_printf *pf, const struct hash *h,
-		  const char *header)
+int sipext_print(struct sipext_printf *spf, const struct hash *h,
+		 const char *header)
 {
-	struct sipext_print_arg arg = { .pf = pf };
-	sipext_apply(h, header, sipext_print_handler, &arg);
-	return arg.err;
+	sipext_apply(h, header, sipext_print_handler, spf);
+	return spf->err;
 }
 
 
@@ -196,4 +188,14 @@ bool sipext_supported(const struct hash *h, const struct pl *name)
 				    sipext_return_first, &lookup);
 	mem_deref(str);
 	return le != NULL;
+}
+
+
+int  sipext_print_supported(struct re_printf *pf, const struct hash *h)
+{
+	if (!h)
+		return 0;
+
+	struct sipext_printf spf = { .pf = pf };
+	return sipext_print(&spf, h, "Supported");
 }
