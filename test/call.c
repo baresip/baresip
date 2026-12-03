@@ -1233,6 +1233,74 @@ out:
 }
 
 
+static int test_call_require_reject_priv(bool keep)
+{
+	struct fixture fix, *f = &fix;
+	struct cancel_rule *cr;
+	int err;
+
+	fixture_init(f);
+
+	err = ua_add_extension_header(f->a.ua, "Require", "Impossible", keep);
+	TEST_ERR(err);
+
+	/* callee rejects with 420 */
+	cancel_rule_new(BEVENT_CALL_CLOSED, f->a.ua, 0, 0, 0);
+	cr->n_closed = 1;
+
+	err = ua_connect(f->a.ua, 0, NULL, f->buri, VIDMODE_OFF);
+	TEST_ERR(err);
+
+	err = re_main_timeout(5000);
+	TEST_ERR(err);
+	TEST_ERR(fix.err);
+
+	ASSERT_EQ(0, fix.a.n_incoming);
+	ASSERT_EQ(0, fix.a.n_established);
+	ASSERT_EQ(1, fix.a.n_closed);
+	ASSERT_EQ(420, fix.a.close_scode);
+	ASSERT_STREQ("420 Bad Extension", fix.a.close_prm);
+
+	ASSERT_EQ(0, fix.b.n_incoming);
+	ASSERT_EQ(0, fix.b.n_established);
+	ASSERT_EQ(0, fix.b.n_closed);
+	ASSERT_EQ(0, list_count(ua_calls(f->b.ua)));
+
+out:
+	fixture_close(f);
+	return err;
+}
+
+
+/**
+ * Test that ua_add_extension_header with a Require extension causes the
+ * INVITE to carry the Require header, and the callee correctly rejects
+ * with 420 Bad Extension when it does not support the extension.
+ *
+ * Tests call_print_require (combining ua- and call-level extensions) and
+ * notsupported_check handler in sipsess_conn_handler.
+ *
+ * The keep=false sub-test additionally exercises ua_transfer_extensions:
+ * the extension is moved from the ua hash to the call hash in call_alloc
+ * and is still included in the outgoing INVITE.
+ */
+int test_call_require_reject(void)
+{
+	int err;
+
+	/* keep=true: extension stays in ua hash, applied to every call */
+	err = test_call_require_reject_priv(true);
+	TEST_ERR(err);
+
+	/* keep=false: extension transferred to call hash in call_alloc */
+	err = test_call_require_reject_priv(false);
+	TEST_ERR(err);
+
+out:
+	return err;
+}
+
+
 static void auframe_handler(struct auframe *af, const char *dev, void *arg)
 {
 	struct fixture *fix = arg;

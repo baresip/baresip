@@ -626,13 +626,13 @@ static void call_dtmf_handler(struct call *call, char key, void *arg)
 }
 
 
-static bool check_supported_handler(const struct sip_hdr *hdr,
-				    const struct sip_msg *msg, void *arg)
+static bool notsupported_check(const struct sip_hdr *hdr,
+			       const struct sip_msg *msg, void *arg)
 {
 	struct ua *ua = arg;
 	(void)msg;
 
-	return sipext_supported(ua->extensions, &hdr->val);
+	return !sipext_supported(ua->extensions, &hdr->val);
 }
 
 
@@ -738,7 +738,7 @@ void sipsess_conn_handler(const struct sip_msg *msg, void *arg)
 
 	/* Handle Require: header, check for any required extensions */
 	hdr = sip_msg_hdr_apply(msg, true, SIP_HDR_REQUIRE,
-				check_supported_handler, ua);
+				notsupported_check, ua);
 	if (hdr) {
 		info("ua: call from %r rejected with 420"
 			     " -- option-tag '%r' not supported\n",
@@ -2359,5 +2359,5 @@ int ua_transfer_extensions(struct ua *ua, struct hash *h)
 	if (!ua || !h)
 		return EINVAL;
 
-	return sipext_transfer(ua->extensions, h);
+	return sipext_transfer(h, ua->extensions);
 }
