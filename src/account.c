@@ -366,36 +366,44 @@ static int audio_codecs_decode(struct account *acc, const struct pl *prm)
 
 	if (0 == msg_param_exists(prm, "audio_codecs", &tmp)) {
 		struct pl acs;
-		char cname[64];
+		char cname_buf[64];
 		unsigned i = 0;
 
 		if (msg_param_decode(prm, "audio_codecs", &acs))
 			return 0;
 
-		while (0 == csl_parse(&acs, cname, sizeof(cname))) {
+		while (0 == csl_parse(&acs, cname_buf, sizeof(cname_buf))) {
 			struct aucodec *ac;
 			struct pl pl_cname, pl_srate, pl_ch = PL_INIT;
 			uint32_t srate = 8000;
 			uint8_t ch = 1;
+			char cname_parsed[64] = "";
 
 			/* Format: "codec/srate/ch" */
-			if (0 == re_regex(cname, str_len(cname),
+			if (0 == re_regex(cname_buf, str_len(cname_buf),
 					  "[^/]+/[0-9]+[/]*[0-9]*",
 					  &pl_cname, &pl_srate,
 					  NULL, &pl_ch)) {
-				(void)pl_strcpy(&pl_cname, cname,
-						sizeof(cname));
+
+				(void)pl_strcpy(&pl_cname, cname_parsed,
+						sizeof(cname_parsed));
+
 				srate = pl_u32(&pl_srate);
 				if (pl_isset(&pl_ch))
 					ch = pl_u32(&pl_ch);
 			}
+			else {
+				str_ncpy(cname_parsed, cname_buf,
+					 sizeof(cname_parsed));
+			}
 
 			ac = (struct aucodec *)aucodec_find(aucodecl,
-							    cname, srate, ch);
+							    cname_parsed,
+							    srate, ch);
 			if (!ac) {
 				warning("account: audio codec not found:"
 					" %s/%u/%d\n",
-					cname, srate, ch);
+					cname_parsed, srate, ch);
 				continue;
 			}
 

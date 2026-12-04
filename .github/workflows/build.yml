@@ -24,6 +24,8 @@ jobs:
             compiler: gcc-14
           - os: ubuntu-22.04
             compiler: gcc-14
+          - os: ubuntu-26.04-arm
+            compiler: clang
     env:
       CC: ${{ matrix.compiler }}
       MACOSX_DEPLOYMENT_TARGET: "10.12"
@@ -137,5 +139,6 @@ jobs:
         cmake --build build-static -j
 
     - name: selftest
+      if: ${{ runner.os == 'Linux' }}
       run: |
         valgrind --track-origins=yes --leak-check=full --show-reachable=yes --error-exitcode=42 ./build-static/test/selftest

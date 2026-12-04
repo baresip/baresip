@@ -514,7 +514,8 @@ int jbuf_put(struct jbuf *jb, const struct rtp_header *hdr, void *mem)
 		return EINVAL;
 
 	if (!hdr->ts_arrive) {
-		DEBUG_WARNING("invalid ts_arrive header!\n");
+		DEBUG_WARNING("jbuf_put: invalid ts_arrive header!"
+			      " (pt=%u, seq=%u)\n", hdr->pt, hdr->seq);
 		return EINVAL;
 	}
 
