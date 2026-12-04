@@ -16,13 +16,11 @@ jobs:
     strategy:
       matrix:
         compiler: [gcc, clang, gcc-14]
-        os: [ubuntu-22.04, ubuntu-24.04, macos-latest, ubuntu-26.04-arm]
+        os: [ubuntu-24.04, macos-latest, ubuntu-26.04-arm]
         exclude:
           - os: macos-latest
             compiler: gcc
           - os: macos-latest
-            compiler: gcc-14
-          - os: ubuntu-22.04
             compiler: gcc-14
           - os: ubuntu-26.04-arm
             compiler: clang
