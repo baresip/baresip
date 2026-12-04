@@ -51,7 +51,7 @@ jobs:
     - name: install packages
       if: ${{ runner.os == 'Linux' }}
       run: |
-        sudo apt-get update && sudo apt-get install -y \
+        sudo apt-get update && sudo apt-get install -y valgrind \
                             libasound2-dev \
                             libavcodec-dev \
                             libavdevice-dev \
@@ -137,4 +137,5 @@ jobs:
         cmake --build build-static -j
 
     - name: selftest
-      run: ./build-static/test/selftest
+      run: |
+        valgrind --track-origins=yes --leak-check=full --show-reachable=yes --error-exitcode=42 ./build-static/test/selftest
