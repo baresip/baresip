@@ -27,6 +27,9 @@
  */
 
 
+enum { MAX_OFFER = 4 };
+
+
 struct menc_sess {
 	menc_event_h *eventh;
 	void *arg;
@@ -37,6 +40,9 @@ struct menc_st {
 	/* one SRTP session per media line */
 	const struct menc_sess *sess;
 	uint8_t key_tx[32+12];
+	/* our offer: one key per offered suite, until the answer picks */
+	uint8_t key_offer[MAX_OFFER][32+12];
+	unsigned n_offer;
 	/* base64_decoding worst case encoded 32+12 key */
 	uint8_t key_rx[46];
 	struct srtp *srtp_tx, *srtp_rx;
@@ -61,10 +67,16 @@ static const char aes_256_gcm[]             = "AEAD_AES_256_GCM";
 
 static const char *preferred_suite = aes_cm_128_hmac_sha1_80;
 
+/* srtp_suites: the suites an offer lists, in order */
+static char offer_suites[MAX_OFFER][32];
+static unsigned offer_count;
+
 
 static void destructor(void *arg)
 {
 	struct menc_st *st = arg;
+
+	mem_secclean(st->key_offer, sizeof(st->key_offer));
 
 	mem_deref(st->sdpm);
 	mem_deref(st->crypto_suite);
@@ -299,6 +311,29 @@ static int sdp_enc(struct menc_st *st, struct sdp_media *m,
 }
 
 
+static int sdp_enc_offer(struct menc_st *st, struct sdp_media *m)
+{
+	int err = 0;
+
+	for (unsigned i = 0; i < st->n_offer && !err; i++) {
+		char key[128] = "";
+		size_t olen = sizeof(key);
+		size_t len = get_master_keylen(resolve_suite(offer_suites[i]));
+
+		err = base64_encode(st->key_offer[i], len, key, &olen);
+		if (err)
+			break;
+
+		err = sdp_media_set_lattr(m, i == 0, "crypto",
+					  "%u %s inline:%b", i + 1,
+					  offer_suites[i], key, olen);
+		mem_secclean(key, sizeof(key));
+	}
+
+	return err;
+}
+
+
 static int start_crypto(struct menc_st *st, const struct pl *key_info)
 {
 	size_t olen = 0, len = 0;
@@ -397,6 +432,15 @@ static bool sdp_attr_handler(const char *name, const char *value, void *arg)
 
 	st->crypto_suite = mem_deref(st->crypto_suite);
 	pl_strdup(&st->crypto_suite, &c.suite);
+
+	/* the answer to our offer: send with the key we offered on its tag */
+	if (st->n_offer) {
+		if (c.tag >= 1 && c.tag <= st->n_offer)
+			memcpy(st->key_tx, st->key_offer[c.tag - 1],
+			       sizeof(st->key_tx));
+		mem_secclean(st->key_offer, sizeof(st->key_offer));
+		st->n_offer = 0;
+	}
 
 	if (start_crypto(st, &c.key_info))
 		return false;
@@ -524,11 +568,21 @@ static int media_alloc(struct menc_media **stp, struct menc_sess *sess,
 			goto out;
 
 		/* set our preferred crypto-suite */
-		err |= str_dup(&st->crypto_suite, preferred_suite);
+		err |= str_dup(&st->crypto_suite, offer_count ?
+			       offer_suites[0] : preferred_suite);
 		if (err)
 			goto out;
 
 		rand_bytes(st->key_tx, sizeof(st->key_tx));
+
+		if (offer_count > 1) {
+			st->n_offer = offer_count;
+			memcpy(st->key_offer[0], st->key_tx,
+			       sizeof(st->key_tx));
+			for (unsigned i = 1; i < offer_count; i++)
+				rand_bytes(st->key_offer[i],
+					   sizeof(st->key_offer[i]));
+		}
 	}
 
 	/* SDP handling */
@@ -546,7 +600,9 @@ static int media_alloc(struct menc_media **stp, struct menc_sess *sess,
 		}
 	}
 
-	if (!rattr)
+	if (!rattr && st->n_offer)
+		err = sdp_enc_offer(st, sdpm);
+	else if (!rattr)
 		err = sdp_enc(st, sdpm, 1, st->crypto_suite);
 
  out:
@@ -584,9 +640,27 @@ static struct menc menc_srtp_mandf = {
 };
 
 
+static int suite_handler(const struct pl *pl, void *arg)
+{
+	(void)arg;
+
+	if (offer_count >= MAX_OFFER || !cryptosuite_issupported(pl)) {
+		warning("srtp: srtp_suites: ignoring %r\n", pl);
+		return 0;
+	}
+
+	pl_strcpy(pl, offer_suites[offer_count++], sizeof(offer_suites[0]));
+
+	return 0;
+}
+
+
 static int mod_srtp_init(void)
 {
 	struct list *mencl = baresip_mencl();
+
+	offer_count = 0;
+	conf_apply(conf_cur(), "srtp_suites", suite_handler, NULL);
 
 	menc_register(mencl, &menc_srtp_opt);
 	menc_register(mencl, &menc_srtp_mand);
