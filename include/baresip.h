@@ -1541,7 +1541,7 @@ struct stream_param {
 
 struct jbuf_stat;
 
-typedef void (stream_mnatconn_h)(struct stream *strm, void *arg);
+typedef int  (stream_mnatconn_h)(struct stream *strm, void *arg);
 typedef void (stream_rtpestab_h)(struct stream *strm, void *arg);
 typedef void (stream_rtcp_h)(struct stream *strm,
 			     struct rtcp_msg *msg, void *arg);
@@ -1667,8 +1667,8 @@ struct mnat_media;
 typedef void (mnat_estab_h)(int err, uint16_t scode, const char *reason,
 			    void *arg);
 
-typedef void (mnat_connected_h)(const struct sa *raddr1,
-				const struct sa *raddr2, void *arg);
+typedef int (mnat_connected_h)(const struct sa *raddr1,
+			       const struct sa *raddr2, void *arg);
 
 
 typedef int (mnat_sess_h)(struct mnat_sess **sessp,

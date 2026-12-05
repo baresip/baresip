@@ -2269,6 +2269,89 @@ int test_call_webrtc(void)
 }
 
 
+static void sha1_fingerprint_handler(enum bevent_ev ev,
+				     struct bevent *event, void *arg)
+{
+	struct ua *ua = arg;
+	struct call *call = bevent_get_call(event);
+	struct sdp_media *m;
+
+	if (ev != BEVENT_CALL_LOCAL_SDP || call_get_ua(call) != ua)
+		return;
+
+	/* dtls_srtp only takes SHA-256 */
+	m = stream_sdpmedia(audio_strm(call_audio(call)));
+	(void)sdp_media_set_lattr(m, true, "fingerprint", "SHA-1 %s",
+				  "00:11:22:33:44:55:66:77:88:99:"
+				  "aa:bb:cc:dd:ee:ff:00:11:22:33");
+}
+
+
+static bool real_ip_handler(const char *ifname, const struct sa *sa,
+			    void *arg)
+{
+	bool *have_real_ip = arg;
+	(void)ifname;
+
+	if (sa_is_loopback(sa) || sa_is_linklocal(sa))
+		return false;
+
+	*have_real_ip = true;
+
+	return true;
+}
+
+
+int test_call_mediaenc_mnat_error(void)
+{
+	struct fixture fix = {0}, *f = &fix;
+	bool have_real_ip = false;
+	char reason[64];
+	int err;
+
+	/* ice does not use loopback addresses */
+	net_laddr_apply(baresip_network(), real_ip_handler, &have_real_ip);
+	if (!have_real_ip)
+		return 0;
+
+	/* the RX thread handles the ice and dtls sockets, see test_peerconn */
+	if (conf_config()->avt.rxmode == RECEIVE_MODE_THREAD)
+		return 0;
+
+	err  = module_load(".", "ice");
+	err |= module_load(".", "dtls_srtp");
+	TEST_ERR(err);
+
+	fixture_init_prm(f, ";medianat=ice;mediaenc=dtls_srtp");
+	f->behaviour = BEHAVIOUR_ANSWER;
+	f->estab_action = ACTION_NOTHING;
+
+	err = bevent_register(sha1_fingerprint_handler, f->a.ua);
+	TEST_ERR(err);
+
+	err = ua_connect(f->a.ua, 0, NULL, f->buri, VIDMODE_OFF);
+	TEST_ERR(err);
+
+	err = re_main_timeout(10000);
+	TEST_ERR(err);
+	TEST_ERR(fix.err);
+
+	/* B starts dtls_srtp when ICE connects, and ends the call */
+	ASSERT_EQ(1, fix.b.n_closed);
+	ASSERT_EQ(1, fix.a.n_closed);
+	re_snprintf(reason, sizeof(reason), "%m", EPROTO);
+	ASSERT_STREQ(reason, fix.b.close_prm);
+
+ out:
+	bevent_unregister(sha1_fingerprint_handler);
+	fixture_close(f);
+	module_unload("dtls_srtp");
+	module_unload("ice");
+
+	return err;
+}
+
+
 static int test_call_bundle_base(bool use_mnat, bool use_menc)
 {
 	struct fixture fix = {0}, *f = &fix;
