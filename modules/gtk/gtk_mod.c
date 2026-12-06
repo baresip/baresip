@@ -65,6 +65,19 @@ struct gtk_mod {
 	bool icon_call_missed;
 	bool icon_call_outgoing;
 	bool icon_call_incoming;
+
+	/* VU-meter states created before their call window exists, e.g.
+	 * when a call is accepted via another UI: the audio (and with it
+	 * the VU-meter filters) starts before the window is created on
+	 * CALL_ESTABLISHED. References are held, since the audio core may
+	 * free the filter states at any time (hold/resume, re-INVITE,
+	 * hangup). Keyed by the audio object of the call.
+	 * Only accessed from the main (re) thread. */
+	struct {
+		const struct audio *au;
+		struct vumeter_enc *enc;
+		struct vumeter_dec *dec;
+	} vu_pending;
 };
 
 static struct gtk_mod mod_obj;
@@ -557,12 +570,55 @@ static void reject_activated(GSimpleAction *action, GVariant *parameter,
 }
 
 
+static void vu_pending_clear(struct gtk_mod *mod)
+{
+	mod->vu_pending.au  = NULL;
+	mod->vu_pending.enc = mem_deref(mod->vu_pending.enc);
+	mod->vu_pending.dec = mem_deref(mod->vu_pending.dec);
+}
+
+
+/* Find the call window whose call owns the given audio object */
+static struct call_window *find_call_window_for_audio(struct gtk_mod *mod,
+						      const struct audio *au)
+{
+	GSList *wins;
+
+	for (wins = mod->call_windows; wins; wins = wins->next) {
+		struct call_window *win = wins->data;
+
+		if (call_window_is_for_audio(win, au))
+			return win;
+	}
+
+	return NULL;
+}
+
+
+/* Hand over VU-meter states that were created before the window existed */
+static void vu_pending_attach(struct gtk_mod *mod, struct call_window *win,
+			      struct call *call)
+{
+	if (!win || !call || !mod->vu_pending.au ||
+	    mod->vu_pending.au != call_audio(call))
+		return;
+
+	if (mod->vu_pending.enc)
+		call_window_set_vu_enc(win, mod->vu_pending.enc);
+	if (mod->vu_pending.dec)
+		call_window_set_vu_dec(win, mod->vu_pending.dec);
+
+	vu_pending_clear(mod);
+}
+
+
 static struct call_window *new_call_window(struct gtk_mod *mod,
 						struct call *call)
 {
 	struct call_window *win = call_window_new(call, mod, NULL);
-	if (call) {
+	if (call && win) {
 		mod->call_windows = g_slist_append(mod->call_windows, win);
+		vu_pending_attach(mod, win, call);
 	}
 	return win;
 }
@@ -573,8 +629,9 @@ static struct call_window *new_call_transfer_window(struct gtk_mod *mod,
 						struct call *attended_call)
 {
 	struct call_window *win = call_window_new(call, mod, attended_call);
-	if (call) {
+	if (call && win) {
 		mod->call_windows = g_slist_append(mod->call_windows, win);
+		vu_pending_attach(mod, win, call);
 	}
 	return win;
 }
@@ -641,6 +698,10 @@ static void event_handler(enum bevent_ev ev, struct bevent *event, void *arg)
 #endif
 
 	case BEVENT_CALL_CLOSED:
+		if (mod->vu_pending.au &&
+		    mod->vu_pending.au == call_audio(call))
+			vu_pending_clear(mod);
+
 		win = get_call_window(mod, call);
 		if (win)
 			call_window_closed(win, txt);
@@ -1185,9 +1246,9 @@ static int vu_encode_update(struct aufilt_enc_st **stp, void **ctx,
 				const struct audio *au)
 {
 	struct vumeter_enc *st;
+	struct call_window *win;
 	(void)ctx;
 	(void)prm;
-	(void)au;
 
 	if (!stp || !af)
 		return EINVAL;
@@ -1206,7 +1267,17 @@ static int vu_encode_update(struct aufilt_enc_st **stp, void **ctx,
 		return ENOMEM;
 
 	gdk_threads_enter();
-	call_window_got_vu_enc(st);
+	win = find_call_window_for_audio(&mod_obj, au);
+	if (win) {
+		call_window_set_vu_enc(win, st);
+	}
+	else {
+		if (mod_obj.vu_pending.au != au)
+			vu_pending_clear(&mod_obj);
+		mod_obj.vu_pending.au = au;
+		mem_deref(mod_obj.vu_pending.enc);
+		mod_obj.vu_pending.enc = mem_ref(st);
+	}
 	gdk_threads_leave();
 
 	*stp = (struct aufilt_enc_st *)st;
@@ -1222,9 +1293,9 @@ static int vu_decode_update(struct aufilt_dec_st **stp,
 				const struct audio *au)
 {
 	struct vumeter_dec *st;
+	struct call_window *win;
 	(void)ctx;
 	(void)prm;
-	(void)au;
 
 	if (!stp || !af)
 		return EINVAL;
@@ -1243,7 +1314,17 @@ static int vu_decode_update(struct aufilt_dec_st **stp,
 		return ENOMEM;
 
 	gdk_threads_enter();
-	call_window_got_vu_dec(st);
+	win = find_call_window_for_audio(&mod_obj, au);
+	if (win) {
+		call_window_set_vu_dec(win, st);
+	}
+	else {
+		if (mod_obj.vu_pending.au != au)
+			vu_pending_clear(&mod_obj);
+		mod_obj.vu_pending.au = au;
+		mem_deref(mod_obj.vu_pending.dec);
+		mod_obj.vu_pending.dec = mem_ref(st);
+	}
 	gdk_threads_leave();
 
 	*stp = (struct aufilt_dec_st *)st;
@@ -1334,6 +1415,7 @@ static int module_close(void)
 		thrd_join(mod_obj.thread, NULL);
 	mod_obj.mq = mem_deref(mod_obj.mq);
 	aufilt_unregister(&vumeter);
+	vu_pending_clear(&mod_obj);
 	message_unlisten(baresip_message(), message_handler);
 
 #ifdef USE_LIBNOTIFY
