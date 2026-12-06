@@ -175,9 +175,9 @@ int audiounit_recorder_alloc(struct ausrc_st **stp, const struct ausrc *as,
 	AURenderCallbackStruct cb_in, cb_conv;
 	struct ausrc_st *st;
 	const UInt32 enable = 1;
-#if ! TARGET_OS_IPHONE
 	const AudioUnitElement outputBus = 0;
 	const UInt32 disable = 0;
+#if ! TARGET_OS_IPHONE
 	UInt32 ausize = sizeof(AudioDeviceID);
 	AudioDeviceID inputDevice;
 	AudioObjectPropertyAddress auAddress = {
@@ -233,7 +233,6 @@ int audiounit_recorder_alloc(struct ausrc_st **stp, const struct ausrc *as,
 	if (ret)
 		goto out;
 
-#if ! TARGET_OS_IPHONE
 	ret = AudioUnitSetProperty(st->au_in,
 				   kAudioOutputUnitProperty_EnableIO,
 				   kAudioUnitScope_Output, outputBus,
@@ -241,6 +240,7 @@ int audiounit_recorder_alloc(struct ausrc_st **stp, const struct ausrc *as,
 	if (ret)
 		goto out;
 
+#if ! TARGET_OS_IPHONE
 	ret = AudioObjectGetPropertyData(kAudioObjectSystemObject,
 			&auAddress,
 			0,
