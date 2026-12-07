@@ -300,7 +300,6 @@ video_selfview		window # {window,pip}
 #avformat_pass_through	yes
 
 # webrtc_aec
-# webrtc_aec_extended_filter		yes
 # webrtc_aec_ns			off		# off,low,moderate,high,veryhigh
 # webrtc_aec_agc		yes
 # webrtc_aec_agc_mode		adaptive	# adaptive,fixed

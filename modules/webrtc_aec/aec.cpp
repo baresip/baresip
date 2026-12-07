@@ -18,7 +18,6 @@
  * Configuration options:
  *
  \verbatim
-  webrtc_aec_extended_filter {yes,no} # Enable extended_filter
   webrtc_aec_ns {off,low,moderate,high,veryhigh}  # Noise suppression
                                         # (default off)
   webrtc_aec_agc {yes,no}               # Gain controller (default yes)
@@ -44,8 +43,6 @@ using namespace webrtc;
 
 using NsLevel = AudioProcessing::Config::NoiseSuppression::Level;
 using AgcMode = AudioProcessing::Config::GainController1::Mode;
-
-static bool webrtc_aec_extended_filter;
 
 static constexpr uint32_t agc_target_level_max = 31;
 static constexpr uint32_t agc_compression_gain_max = 90;
@@ -239,13 +236,6 @@ static int module_init(void)
 {
 	read_config();
 	aufilt_register(baresip_aufiltl(), &webrtc_aec);
-
-	struct conf *conf = conf_cur();
-	conf_get_bool(
-		conf,
-		"webrtc_aec_extended_filter",
-		&webrtc_aec_extended_filter
-	);
 
 	return 0;
 }
