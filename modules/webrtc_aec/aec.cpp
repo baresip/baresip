@@ -35,7 +35,7 @@
  *
  * Reference:
  *
- *     https://webrtc.org/native-code/
+ *     https://gitlab.freedesktop.org/pulseaudio/webrtc-audio-processing
  */
 
 
