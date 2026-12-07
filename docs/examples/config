@@ -301,3 +301,9 @@ video_selfview		window # {window,pip}
 
 # webrtc_aec
 # webrtc_aec_extended_filter		yes
+# webrtc_aec_ns			off		# off,low,moderate,high,veryhigh
+# webrtc_aec_agc		yes
+# webrtc_aec_agc_mode		adaptive	# adaptive,fixed
+# webrtc_aec_agc_target_level	3		# -dBFS, 0-31
+# webrtc_aec_agc_compression_gain	9		# dB, 0-90
+# webrtc_aec_agc_limiter	yes
