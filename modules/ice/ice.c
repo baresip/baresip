@@ -325,7 +325,7 @@ static bool tcp_send_handler(int *err, struct sa *dst, struct mbuf *mb,
 	size_t len;
 
 	/* relay what TURN over UDP relays, send the rest directly */
-	if (mb->pos < TURN_CHANHDR_SIZE ||
+	if (mbuf_pos(mb) < TURN_CHANHDR_SIZE ||
 	    !turnc_chan_exists(comp->turnc, dst))
 		return false;
 
@@ -345,12 +345,13 @@ static bool tcp_send_handler(int *err, struct sa *dst, struct mbuf *mb,
 		goto out;
 	}
 
-	pkt->mb->pos = pkt->mb->end = TURN_CHANHDR_SIZE;
+	mbuf_set_end(pkt->mb, TURN_CHANHDR_SIZE);
+	mbuf_skip_to_end(pkt->mb);
 	*err = mbuf_write_mem(pkt->mb, mbuf_buf(mb), len);
 	if (*err)
 		goto out;
 
-	pkt->mb->pos = TURN_CHANHDR_SIZE;
+	mbuf_set_pos(pkt->mb, TURN_CHANHDR_SIZE);
 
 	*err = re_thread_async_main_id((intptr_t)comp, NULL,
 				       tcp_send_main, pkt);
@@ -380,9 +381,10 @@ static void relay_recv(struct comp *comp, const struct sa *src,
 	if (!mb)
 		return;
 
-	mb->pos = mb->end = TURN_CHANHDR_SIZE;
+	mbuf_set_end(mb, TURN_CHANHDR_SIZE);
+	mbuf_skip_to_end(mb);
 	if (!mbuf_write_mem(mb, mbuf_buf(mb_data), len)) {
-		mb->pos = TURN_CHANHDR_SIZE;
+		mbuf_set_pos(mb, TURN_CHANHDR_SIZE);
 		udp_recv_helper(comp->sock, src, mb, comp->uh);
 	}
 
@@ -397,12 +399,12 @@ static void tcp_recv_handler(struct mbuf *mb_pkt, void *arg)
 
 	/* re-assembly of STUN messages and ChannelData */
 	if (comp->mb) {
-		size_t pos = comp->mb->pos;
+		size_t pos = mbuf_pos(comp->mb);
 
-		comp->mb->pos = comp->mb->end;
+		mbuf_skip_to_end(comp->mb);
 		err = mbuf_write_mem(comp->mb,
 				     mbuf_buf(mb_pkt), mbuf_get_left(mb_pkt));
-		comp->mb->pos = pos;
+		mbuf_set_pos(comp->mb, pos);
 		if (err)
 			goto out;
 	}
@@ -411,7 +413,7 @@ static void tcp_recv_handler(struct mbuf *mb_pkt, void *arg)
 	}
 
 	for (;;) {
-		size_t len, pos, end;
+		size_t len, padded, pos, end;
 		struct sa src;
 		uint16_t typ;
 
@@ -420,7 +422,7 @@ static void tcp_recv_handler(struct mbuf *mb_pkt, void *arg)
 
 		typ = ntohs(mbuf_read_u16(comp->mb));
 		len = ntohs(mbuf_read_u16(comp->mb));
-		comp->mb->pos -= 4;
+		mbuf_advance(comp->mb, -4);
 
 		if (typ < 0x4000)
 			len += STUN_HEADER_SIZE;
@@ -431,26 +433,25 @@ static void tcp_recv_handler(struct mbuf *mb_pkt, void *arg)
 			goto out;
 		}
 
-		if (mbuf_get_left(comp->mb) < len)
+		/* ChannelData over TCP is padded to 4 bytes */
+		padded = (len + 3) & ~(size_t)3;
+
+		if (mbuf_get_left(comp->mb) < padded)
 			break;
 
-		pos = comp->mb->pos;
-		end = comp->mb->end;
-		comp->mb->end = pos + len;
+		pos = mbuf_pos(comp->mb);
+		end = mbuf_end(comp->mb);
+		mbuf_set_end(comp->mb, pos + len);
 
 		if (!turnc_recv(comp->turnc, &src, comp->mb) &&
 		    mbuf_get_left(comp->mb)) {
 			relay_recv(comp, &src, comp->mb);
 		}
 
-		/* ChannelData over TCP is padded to 4 bytes */
-		while (len & 0x03)
-			++len;
+		mbuf_set_end(comp->mb, end);
+		mbuf_set_pos(comp->mb, pos + padded);
 
-		comp->mb->pos = pos + len;
-		comp->mb->end = end;
-
-		if (comp->mb->pos >= comp->mb->end) {
+		if (!mbuf_get_left(comp->mb)) {
 			comp->mb = mem_deref(comp->mb);
 			break;
 		}
