@@ -152,8 +152,8 @@ int aurecv_print_pipeline(struct re_printf *pf, const struct audio_recv *ar);
  */
 struct sipext {
 	struct le le;
-	const char *header;        /**< SIP Header name                      */
-	const char *name;          /**< Extension name                       */
+	char *header;              /**< SIP Header name                      */
+	char *name;                /**< Extension name                       */
 	bool keep;                 /**< Keep extension after next call       */
 };
 

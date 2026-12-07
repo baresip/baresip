@@ -7,11 +7,16 @@
 #include <baresip.h>
 #include "core.h"
 
+struct sipextc {
+	const char *header;
+	const char *name;
+};
+
 
 static bool sipext_return_first(struct le *le, void *arg)
 {
 	struct sipext *ext = le->data;
-	struct sipext *lookup = arg;
+	struct sipextc *lookup = arg;
 
 	if (!str_casecmp(ext->header, lookup->header) &&
 	    !str_casecmp(ext->name, lookup->name)) {
@@ -33,6 +38,8 @@ static void destructor(void *arg)
 {
 	struct sipext *ext = arg;
 	hash_unlink(&ext->le);
+	mem_deref(ext->header);
+	mem_deref(ext->name);
 }
 
 
@@ -53,7 +60,7 @@ static bool sipext_list_handler(struct le *le, void *arg)
 static bool sipext_remove_handler(struct le *le, void *arg)
 {
 	struct sipext *ext = le->data;
-	struct sipext *lookup = arg;
+	struct sipextc *lookup = arg;
 
 	bool del = true;
 	del &= !lookup->header ||
@@ -103,7 +110,7 @@ int sipext_add(struct hash *h, const char *header, const char *name, bool keep)
 	if (!h || !header || !name)
 		return EINVAL;
 
-	struct sipext lookup = { .header = header, .name = name };
+	struct sipextc lookup = { .header = header, .name = name };
 	struct le *le = hash_lookup(h, hash_joaat_str(name),
 				    sipext_return_first, &lookup);
 	if (le) {
@@ -117,12 +124,20 @@ int sipext_add(struct hash *h, const char *header, const char *name, bool keep)
 	if (!ext)
 		return ENOMEM;
 
-	ext->header = header;
-	ext->name = name;
+	int err;
+	err  = str_dup(&ext->header, header);
+	err |= str_dup(&ext->name, name);
+	if (err)
+		goto out;
+
 	ext->keep   = keep;
 	hash_append(h, hash_joaat_str(name), &ext->le, ext);
 
-	return 0;
+out:
+	if (err)
+		mem_deref(ext);
+
+	return err;
 }
 
 
@@ -131,7 +146,7 @@ void sipext_remove(struct hash *h, const char *header, const char *name)
 	if (!h)
 		return;
 
-	struct sipext lookup = { .header = header, .name = name };
+	struct sipextc lookup = { .header = header, .name = name };
 	hash_lookup(h, hash_joaat_str(name), sipext_remove_handler, &lookup);
 }
 
@@ -179,7 +194,7 @@ bool sipext_supported(const struct hash *h, const struct pl *name)
 
 	char *str;
 	pl_strdup(&str, name);
-	struct sipext lookup = { .header = "Supported", .name = str};
+	struct sipextc lookup = { .header = "Supported", .name = str};
 	struct le *le = hash_lookup(h, hash_joaat_pl(name),
 				    sipext_return_first, &lookup);
 	mem_deref(str);
