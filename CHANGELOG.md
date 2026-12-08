@@ -5,6 +5,52 @@ All notable changes to baresip will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v4.14.0 - 2026-12-09
+
+## What's Changed
+* ice: keep the selected pair after a re-INVITE by @Yves-Be in https://github.com/baresip/baresip/pull/3866
+* account: map tel: URIs to SIP URIs with user=phone by @r3wretrhy in https://github.com/baresip/baresip/pull/3876
+* atransferexec is now able to do attendant transfer on consultation call by @Ozzyboshi in https://github.com/baresip/baresip/pull/3870
+* menu: attended xfer - use print functions by @cspiel1 in https://github.com/baresip/baresip/pull/3879
+* sdp: fix off-by-one in fingerprint decoding by @1820893135-pixel in https://github.com/baresip/baresip/pull/3872
+* test: increase test_call_mediaenc timeout by @alfredh in https://github.com/baresip/baresip/pull/3886
+* audio: reset receiver buffer when receive is switched off by @berkayaksoy in https://github.com/baresip/baresip/pull/3881
+* audio: restart the transmit thread when the encoder is set by @allesrebel in https://github.com/baresip/baresip/pull/3850
+* test/ccheck: list_head is also safe for check_list_unlink by @sreimers in https://github.com/baresip/baresip/pull/3887
+* audio: adapt tx pipeline when audio_set_source() changes parameters by @oldwired in https://github.com/baresip/baresip/pull/3873
+* play: prefer native WAV player by @cspiel1 in https://github.com/baresip/baresip/pull/3882
+* opus,aureceiver: no PLC before the first decoded packet by @oldwired in https://github.com/baresip/baresip/pull/3874
+* amr: keep bandwidth-efficient decode buffer per call by @Villain88 in https://github.com/baresip/baresip/pull/3877
+* modules/aaudio: prevent crash caused by double execution of AAudioStream_close() by @juha-h in https://github.com/baresip/baresip/pull/3888
+* sipreg: add Contact rewrite from Via received/rport by @qfiber in https://github.com/baresip/baresip/pull/3848
+* call: start RTCP after the media NAT connects with SDES-SRTP by @Yves-Be in https://github.com/baresip/baresip/pull/3891
+* call: defer Replaces dialog termination until successful answer by @SnowMaster12 in https://github.com/baresip/baresip/pull/3858
+* audio: offer telephone-event per codec clock rate by @yldrmali in https://github.com/baresip/baresip/pull/3875
+* aaudio: remove unused aaudio_close_stream() by @alfredh in https://github.com/baresip/baresip/pull/3894
+* audiounit: remove unused session helpers by @alfredh in https://github.com/baresip/baresip/pull/3895
+* test: additional testcases for account by @alfredh in https://github.com/baresip/baresip/pull/3898
+* aaudio: fix hang when stream is closed during restart by @vlaushkin in https://github.com/baresip/baresip/pull/3903
+* test: additional testing of audio_xxx functions in peerconn by @alfredh in https://github.com/baresip/baresip/pull/3899
+* jbuf: update doxygen comment for jbuf_set_id() by @alfredh in https://github.com/baresip/baresip/pull/3904
+* test: change log-level from warning to info by @alfredh in https://github.com/baresip/baresip/pull/3905
+* doxygen: remove deprecated config options (doxygen 1.18.0) by @alfredh in https://github.com/baresip/baresip/pull/3910
+* bump version to 4.14.0 by @alfredh in https://github.com/baresip/baresip/pull/3917
+
+## New Contributors
+* @Yves-Be made their first contribution in https://github.com/baresip/baresip/pull/3866
+* @r3wretrhy made their first contribution in https://github.com/baresip/baresip/pull/3876
+* @Ozzyboshi made their first contribution in https://github.com/baresip/baresip/pull/3870
+* @1820893135-pixel made their first contribution in https://github.com/baresip/baresip/pull/3872
+* @berkayaksoy made their first contribution in https://github.com/baresip/baresip/pull/3881
+* @oldwired made their first contribution in https://github.com/baresip/baresip/pull/3873
+* @Villain88 made their first contribution in https://github.com/baresip/baresip/pull/3877
+* @qfiber made their first contribution in https://github.com/baresip/baresip/pull/3848
+* @yldrmali made their first contribution in https://github.com/baresip/baresip/pull/3875
+* @vlaushkin made their first contribution in https://github.com/baresip/baresip/pull/3903
+
+**Full Changelog**: https://github.com/baresip/baresip/compare/v4.13.0...v4.14.0
+
+
 ## v4.13.0 - 2026-11-04
 
 ### What's Changed
