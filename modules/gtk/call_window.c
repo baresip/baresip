@@ -663,3 +663,15 @@ bool call_window_is_for_call(struct call_window *win, struct call *call)
 	return win->call == call;
 }
 
+
+/* Release call references of a User-Agent that is being shut down */
+void call_window_ua_shutdown(struct call_window *win, const struct ua *ua)
+{
+	if (!win || !ua)
+		return;
+
+	if (win->call && call_get_ua(win->call) == ua)
+		call_window_closed(win, "shutdown");
+	else if (win->attended_call && call_get_ua(win->attended_call) == ua)
+		win->attended_call = mem_deref(win->attended_call);
+}

@@ -693,6 +693,12 @@ static void event_handler(enum bevent_ev ev, struct bevent *event, void *arg)
 			call_window_transfer_failed(win, txt);
 		break;
 
+	case BEVENT_SHUTDOWN:
+		/* ua_destroy() flushes the calls without CALL_CLOSED */
+		for (GSList *w = mod->call_windows; w; w = w->next)
+			call_window_ua_shutdown(w->data, ua);
+		break;
+
 	default:
 		break;
 	}
