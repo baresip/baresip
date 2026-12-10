@@ -147,6 +147,11 @@ void sipext_remove(struct hash *h, const char *header, const char *name)
 		return;
 
 	struct sipextc lookup = { .header = header, .name = name };
+	if (!name) {
+		hash_apply(h, sipext_remove_handler, &lookup);
+		return;
+	}
+
 	hash_lookup(h, hash_joaat_str(name), sipext_remove_handler, &lookup);
 }
 
