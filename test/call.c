@@ -3250,6 +3250,122 @@ out:
 }
 
 
+static bool crypto_suite_handler(const char *name, const char *value,
+				 void *arg)
+{
+	struct mbuf *mb = arg;
+	struct pl tag, suite;
+	(void)name;
+
+	if (re_regex(value, str_len(value), "[0-9]+ [^ ]+", &tag, &suite))
+		return false;
+
+	(void)mbuf_printf(mb, "%r %r;", &tag, &suite);
+
+	return false;
+}
+
+
+static int reconfigure(const char *buf)
+{
+	struct config cfg = *conf_config();
+	int err;
+
+	err = conf_configure_buf((const uint8_t *)buf, str_len(buf));
+	*conf_config() = cfg;
+
+	return err;
+}
+
+
+int test_call_srtp_suites(void)
+{
+	struct fixture fix, *f = &fix;
+	struct cancel_rule *cr = NULL;
+	struct auplay *auplay = NULL;
+	struct sdp_media *m;
+	struct mbuf *mb = NULL;
+	char *a_tx_key = NULL, *b_rx_key = NULL;
+	static const char offer[] =
+		"1 AEAD_AES_256_GCM;2 AES_CM_128_HMAC_SHA1_80;";
+	static const char answer[] = "1 AEAD_AES_256_GCM;";
+	int err;
+
+	err = reconfigure("srtp_suites AEAD_AES_256_GCM\n"
+			  "srtp_suites AES_CM_128_HMAC_SHA1_80\n");
+	TEST_ERR(err);
+
+	err  = module_load(".", "srtp");
+	err |= module_load(".", "ausine");
+	TEST_ERR(err);
+
+	err = mock_auplay_register(&auplay, baresip_auplayl(),
+		auframe_handler, f);
+	TEST_ERR(err);
+
+	mb = mbuf_alloc(64);
+	if (!mb) {
+		err = ENOMEM;
+		goto out;
+	}
+
+	fixture_init_prm(f, ";mediaenc=srtp-mand"
+		";ptime=1;audio_player=mock-auplay,a");
+	f->b.ua = mem_deref(f->b.ua);
+	err = ua_alloc(&f->b.ua, "B <sip:b@127.0.0.1>;mediaenc=srtp-mand"
+		";regint=0;ptime=1;audio_player=mock-auplay,b");
+	TEST_ERR(err);
+
+	f->behaviour = BEHAVIOUR_ANSWER;
+	f->estab_action = ACTION_NOTHING;
+
+	cancel_rule_new(BEVENT_CUSTOM, f->a.ua, 0, 0, 1);
+	cr->prm = "auframe";
+	cr->n_auframe = 10;
+	cancel_rule_and(BEVENT_CUSTOM, f->b.ua, 1, 0, 1);
+	cr->prm = "auframe";
+	cr->n_auframe = 10;
+
+	err = ua_connect(f->a.ua, 0, NULL, f->buri, VIDMODE_ON);
+	TEST_ERR(err);
+
+	err = re_main_timeout(5000);
+	TEST_ERR(err);
+	TEST_ERR(fix.err);
+
+	/* B got both suites, in order, and answered the first */
+	m = stream_sdpmedia(audio_strm(call_audio(ua_call(f->b.ua))));
+	sdp_media_rattr_apply(m, "crypto", crypto_suite_handler, mb);
+	TEST_STRCMP(offer, str_len(offer), mb->buf, mb->end);
+	sdp_media_rattr_apply(m, "crypto", sdp_crypto_handler, &b_rx_key);
+
+	/* A sends with the key it offered for that suite */
+	mbuf_rewind(mb);
+	m = stream_sdpmedia(audio_strm(call_audio(ua_call(f->a.ua))));
+	sdp_media_lattr_apply(m, "crypto", crypto_suite_handler, mb);
+	TEST_STRCMP(answer, str_len(answer), mb->buf, mb->end);
+	sdp_media_lattr_apply(m, "crypto", sdp_crypto_handler, &a_tx_key);
+	TEST_STRCMP(b_rx_key, str_len(b_rx_key), a_tx_key, str_len(a_tx_key));
+
+ out:
+	if (err)
+		failure_debug(f, false);
+
+	fixture_close(f);
+	mem_deref(auplay);
+	mem_deref(mb);
+	mem_deref(a_tx_key);
+	mem_deref(b_rx_key);
+
+	module_unload("ausine");
+	module_unload("srtp");
+
+	(void)reconfigure("ausrc_format    s16\n");
+
+	return err;
+}
+
+
 #ifdef USE_TLS
 int test_call_sni(void)
 {
