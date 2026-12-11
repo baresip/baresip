@@ -35,6 +35,8 @@ struct mnat_sess {
 	struct stun_dns *dnsq;
 	struct sdp_session *sdp;
 	struct tmr tmr_async;
+	struct tmr tmr_conn_err;
+	int conn_err;
 	char lufrag[8];
 	char lpwd[32];
 	uint64_t tiebrk;
@@ -315,6 +317,7 @@ static void session_destructor(void *arg)
 	struct mnat_sess *sess = arg;
 
 	tmr_cancel(&sess->tmr_async);
+	tmr_cancel(&sess->tmr_conn_err);
 	list_flush(&sess->medial);
 	mem_deref(sess->dnsq);
 	mem_deref(sess->user);
@@ -714,18 +717,36 @@ static void gather_handler(int err, uint16_t scode, const char *reason,
 }
 
 
-static void call_connected_handler(struct mnat_media *m)
+static void conn_err_handler(void *arg)
 {
+	struct mnat_sess *sess = arg;
+
+	if (sess->estabh)
+		sess->estabh(sess->conn_err, 0, NULL, sess->arg);
+}
+
+
+static int call_connected_handler(struct mnat_media *m)
+{
+	struct mnat_sess *sess = m->sess;
 	const struct ice_cand *cand1, *cand2;
+	int err;
 
 	cand1 = icem_selected_rcand(m->icem, 1);
 	cand2 = icem_selected_rcand(m->icem, 2);
 
-	if (m->connh && cand1) {
-		m->connh(icem_lcand_addr(cand1),
-			 icem_lcand_addr(cand2),
-			 m->arg);
+	if (!m->connh || !cand1 || sess->conn_err)
+		return 0;
+
+	err = m->connh(icem_lcand_addr(cand1), icem_lcand_addr(cand2),
+		       m->arg);
+	if (err) {
+		/* the callers use the session after this handler */
+		sess->conn_err = err;
+		tmr_start(&sess->tmr_conn_err, 0, conn_err_handler, sess);
 	}
+
+	return err;
 }
 
 
@@ -759,7 +780,7 @@ static void conncheck_handler(int err, bool update, void *arg)
 	struct mnat_sess *sess = m->sess;
 	bool sess_complete = false;
 
-	if (m->terminated)
+	if (m->terminated || sess->conn_err)
 		return;
 
 	info("ice: %s: connectivity check is complete (update=%d)\n",
@@ -785,7 +806,9 @@ static void conncheck_handler(int err, bool update, void *arg)
 
 		sess_complete = all_completed(sess);
 
-		call_connected_handler(m);
+		err = call_connected_handler(m);
+		if (err)
+			return;
 	}
 
 	/* call estab-handler and send re-invite */
@@ -826,7 +849,7 @@ static int ice_start(struct mnat_sess *sess)
 			/* RFC 5245 9.3.1.4: the selected pair is kept
 			   after an updated offer/answer */
 			if (m->complete && !sdp_raddr_selected(m))
-				call_connected_handler(m);
+				(void)call_connected_handler(m);
 		}
 
 		return err;
