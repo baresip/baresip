@@ -2632,17 +2632,6 @@ static int wait_for_exchange(struct fixture *f, int err)
 }
 
 
-/*
- * Test: Call hold and resume with various media directions.
- *
- * - A calls B with sendrecv, verifies audio is enabled and bi-directional.
- * - A puts B on hold (changes to sendonly), verifies B receives ON_HOLD event.
- * - A resumes call (back to sendrecv), verifies B receives RESUME event.
- * - A makes new call with sendonly direction, repeats hold/resume steps.
- * - B puts A on hold (changes to sendonly), verifies A receives ON_HOLD event.
- * - B sets media to inactive, then resumes (changes to sendrecv),
- *   verifies A receives RESUME event.
- */
 static int start_hold_call(struct fixture *f, const char *offer,
 			   uint32_t ptime, bool tcp)
 {
@@ -2681,6 +2670,17 @@ static int start_hold_call(struct fixture *f, const char *offer,
 }
 
 
+/*
+ * Test: Call hold and resume with various media directions.
+ *
+ * - A calls B with sendrecv, verifies audio is enabled and bi-directional.
+ * - A puts B on hold (changes to sendonly), verifies B receives ON_HOLD event.
+ * - A resumes call (back to sendrecv), verifies B receives RESUME event.
+ * - A makes new call with sendonly direction, repeats hold/resume steps.
+ * - B puts A on hold (changes to sendonly), verifies A receives ON_HOLD event.
+ * - B sets media to inactive, then resumes (changes to sendrecv),
+ *   verifies A receives RESUME event.
+ */
 static int test_call_hold_resume_base(bool tcp)
 {
 	struct fixture fix, *f = &fix;
