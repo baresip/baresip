@@ -71,7 +71,7 @@ static int audio_print_vu(struct re_printf *pf, double *level)
 	size_t res;
 	double x;
 
-	x = (*level + -AULEVEL_MIN) / -AULEVEL_MIN;
+	x = (max(*level, AULEVEL_MIN) + -AULEVEL_MIN) / -AULEVEL_MIN;
 
 	res = min((size_t)(sizeof(buf) * x),
 		  sizeof(buf)-1);
@@ -120,6 +120,8 @@ static void dec_tmr_handler(void *arg)
 			print_vumeter(80, 32, st->avg_play);
 
 		send_event(st->au, BEVENT_VU_RX, st->avg_play);
+
+		st->avg_play = AULEVEL_UNDEF;
 	}
 }
 
