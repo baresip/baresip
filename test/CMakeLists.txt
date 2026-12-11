@@ -6,7 +6,8 @@
 
 project(selftest)
 
-include_directories(${RE_INCLUDE_DIRS} ${BARESIP_INCLUDE_DIRS})
+include_directories(${RE_INCLUDE_DIRS} ${BARESIP_INCLUDE_DIRS}
+  ${CMAKE_SOURCE_DIR}/src)
 
 add_executable(${PROJECT_NAME}
   account.c
@@ -26,6 +27,7 @@ add_executable(${PROJECT_NAME}
   peerconn.c
   play.c
   sdp.c
+  sipext.c
   stunuri.c
   ua.c
   video.c
