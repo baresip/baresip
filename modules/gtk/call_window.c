@@ -49,12 +49,6 @@ enum call_window_events {
 	MQ_ATTTRANSFER,
 };
 
-mtx_t last_data_mut;
-static struct call_window *last_call_win = NULL;
-static struct vumeter_dec *last_dec = NULL;
-static struct vumeter_enc *last_enc = NULL;
-
-
 static void call_window_update_duration(struct call_window *win)
 {
 	gchar buf[32];
@@ -127,9 +121,11 @@ static void vumeter_timer_stop(struct call_window *win)
 }
 
 
-static void call_window_set_vu_dec(struct call_window *win,
-				   struct vumeter_dec *dec)
+void call_window_set_vu_dec(struct call_window *win, struct vumeter_dec *dec)
 {
+	if (!win)
+		return;
+
 	mem_deref(win->vu.dec);
 	win->vu.dec = mem_ref(dec);
 
@@ -137,58 +133,15 @@ static void call_window_set_vu_dec(struct call_window *win,
 }
 
 
-static void call_window_set_vu_enc(struct call_window *win,
-				   struct vumeter_enc *enc)
+void call_window_set_vu_enc(struct call_window *win, struct vumeter_enc *enc)
 {
+	if (!win)
+		return;
+
 	mem_deref(win->vu.enc);
 	win->vu.enc = mem_ref(enc);
 
 	vumeter_timer_start(win);
-}
-
-
-/* This is a hack to associate a call with its vumeters */
-
-void call_window_got_vu_dec(struct vumeter_dec *dec)
-{
-	mtx_lock(&last_data_mut);
-	if (last_call_win) {
-		call_window_set_vu_dec(last_call_win, dec);
-		last_dec = NULL;
-	}
-	else
-		last_dec = dec;
-	mtx_unlock(&last_data_mut);
-}
-
-
-void call_window_got_vu_enc(struct vumeter_enc *enc)
-{
-	mtx_lock(&last_data_mut);
-	if (last_call_win) {
-		call_window_set_vu_enc(last_call_win, enc);
-		last_enc = NULL;
-	}
-	else
-		last_enc = enc;
-	mtx_unlock(&last_data_mut);
-}
-
-
-static void got_call_window(struct call_window *win)
-{
-	mtx_lock(&last_data_mut);
-	if (last_enc) {
-		call_window_set_vu_enc(win, last_enc);
-		last_enc = NULL;
-	}
-	if (last_dec) {
-		call_window_set_vu_dec(win, last_dec);
-		last_dec = NULL;
-	}
-	if (!last_enc || !last_dec)
-		last_call_win = win;
-	mtx_unlock(&last_data_mut);
 }
 
 
@@ -365,7 +318,8 @@ static void call_window_destructor(void *arg)
 
 	gdk_threads_enter();
 	gtk_mod_call_window_closed(window->mod, window);
-	gtk_widget_destroy(window->window);
+	if (window->window)
+		gtk_widget_destroy(window->window);
 	mem_deref(window->transfer_dialog);
 	mem_deref(window->attended_transfer_dial);
 	gdk_threads_leave();
@@ -380,10 +334,6 @@ static void call_window_destructor(void *arg)
 	mem_deref(window->vu.enc);
 	mem_deref(window->vu.dec);
 	mem_deref(window->attended_call);
-
-	mtx_lock(&last_data_mut);
-	last_call_win = NULL;
-	mtx_unlock(&last_data_mut);
 }
 
 
@@ -395,10 +345,6 @@ struct call_window *call_window_new(struct call *call, struct gtk_mod *mod,
 	GtkWidget *button_box, *vbox, *hbox;
 	GtkWidget *duration;
 	int err = 0;
-
-	err = mtx_init(&last_data_mut, mtx_plain) != thrd_success;
-	if (err)
-		return NULL;
 
 	win = mem_zalloc(sizeof(*win), call_window_destructor);
 	if (!win)
@@ -543,11 +489,9 @@ struct call_window *call_window_new(struct call *call, struct gtk_mod *mod,
 	win->vu.enc = NULL;
 	win->vu.dec = NULL;
 
-	got_call_window(win);
-
 out:
 	if (err)
-		mem_deref(win);
+		return mem_deref(win);
 
 	return win;
 }
@@ -591,8 +535,9 @@ void call_window_closed(struct call_window *win, const char *reason)
 	win->attended_transfer_dial = mem_deref(win->attended_transfer_dial);
 	win->call = mem_deref(win->call);
 	win->attended_call = mem_deref(win->attended_call);
+	win->vu.enc = mem_deref(win->vu.enc);
+	win->vu.dec = mem_deref(win->vu.dec);
 	win->closed = true;
-	mtx_destroy(&last_data_mut);
 
 	if (reason && strncmp(reason, user_trigger_reason,
 	    strlen(user_trigger_reason)) == 0) {
@@ -621,9 +566,6 @@ void call_window_progress(struct call_window *win)
 		return;
 
 	register_call_timer(win);
-	mtx_lock(&last_data_mut);
-	last_call_win = win;
-	mtx_unlock(&last_data_mut);
 	call_window_set_status(win, "progress");
 }
 
@@ -637,9 +579,6 @@ void call_window_established(struct call_window *win)
 
 	register_call_timer(win);
 
-	mtx_lock(&last_data_mut);
-	last_call_win = win;
-	mtx_unlock(&last_data_mut);
 	call_window_set_status(win, "established");
 }
 
@@ -663,3 +602,12 @@ bool call_window_is_for_call(struct call_window *win, struct call *call)
 	return win->call == call;
 }
 
+
+bool call_window_is_for_audio(const struct call_window *win,
+			      const struct audio *au)
+{
+	if (!win || !win->call || !au)
+		return false;
+
+	return call_audio(win->call) == au;
+}

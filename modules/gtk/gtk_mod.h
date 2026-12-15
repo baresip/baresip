@@ -43,8 +43,10 @@ void gtk_mod_call_window_closed(struct gtk_mod *, struct call_window *);
 /* Call Window */
 struct call_window *call_window_new(struct call *call, struct gtk_mod *mod,
 						struct call *attended_call);
-void call_window_got_vu_dec(struct vumeter_dec *);
-void call_window_got_vu_enc(struct vumeter_enc *);
+void call_window_set_vu_dec(struct call_window *, struct vumeter_dec *);
+void call_window_set_vu_enc(struct call_window *, struct vumeter_enc *);
+bool call_window_is_for_audio(const struct call_window *,
+			      const struct audio *au);
 void call_window_transfer(struct call_window *, const char *uri);
 void call_window_atttransfer(struct call_window *, const char *uri);
 void call_window_closed(struct call_window *, const char *reason);
