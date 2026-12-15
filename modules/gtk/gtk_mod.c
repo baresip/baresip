@@ -104,12 +104,27 @@ static struct ua *gtk_current_ua(void)
 }
 
 
-static struct call *get_call_from_gvariant(GVariant *param)
+/*
+ * Queue an answer/reject request to the main thread.
+ *
+ * Only a copy of the call-id is passed, never the call pointer: the call
+ * may be closed and freed by the main thread before the request is
+ * handled there. This happens e.g. in ring groups, where the PBX sends a
+ * CANCEL to all other phones as soon as one phone answers; if the user
+ * clicks Accept at the same moment, the call is already gone when the
+ * request arrives. The main thread looks the call up by its id and
+ * ignores the request if it no longer exists.
+ */
+static void push_call_request(struct gtk_mod *mod, int id,
+			      const char *call_id)
 {
-	struct list *calls = ua_calls(gtk_current_ua());
-	const gchar *call_ptr = g_variant_get_string(param, NULL);
+	char *cid = NULL;
 
-	return call_find_id(calls, call_ptr);
+	if (str_dup(&cid, call_id))
+		return;
+
+	if (mqueue_push(mod->mq, id, cid))
+		mem_deref(cid);
 }
 
 
@@ -297,20 +312,16 @@ static void menu_on_presence_set(GtkMenuItem *item, struct gtk_mod *mod)
 static void menu_on_incoming_call_answer(GtkMenuItem *menuItem,
 		struct gtk_mod *mod)
 {
-	struct call *call = g_object_get_data(G_OBJECT(menuItem), "call");
-	denotify_incoming_call(mod, call);
-	mqueue_push(mod->mq, MQ_ANSWER, call);
+	const char *cid = g_object_get_data(G_OBJECT(menuItem), "call-id");
+	push_call_request(mod, MQ_ANSWER, cid);
 }
 
 
 static void menu_on_incoming_call_reject(GtkMenuItem *menuItem,
 		struct gtk_mod *mod)
 {
-	struct call *call = g_object_get_data(G_OBJECT(menuItem), "call");
-	add_history_menu_item(mod,call_peeruri(call), CALL_REJECTED,
-						call_peername(call));
-	denotify_incoming_call(mod, call);
-	mqueue_push(mod->mq, MQ_HANGUP, call);
+	const char *cid = g_object_get_data(G_OBJECT(menuItem), "call-id");
+	push_call_request(mod, MQ_HANGUP, cid);
 }
 #endif
 
@@ -486,13 +497,15 @@ static void notify_incoming_call(struct gtk_mod *mod,
 	gtk_menu_shell_append(GTK_MENU_SHELL(call_menu), menu_item);
 
 	menu_item = gtk_menu_item_new_with_mnemonic("_Accept");
-	g_object_set_data(G_OBJECT(menu_item), "call", call);
+	g_object_set_data_full(G_OBJECT(menu_item), "call-id",
+			       g_strdup(call_id(call)), g_free);
 	g_signal_connect(G_OBJECT(menu_item), "activate",
 			G_CALLBACK(menu_on_incoming_call_answer), mod);
 	gtk_menu_shell_append(GTK_MENU_SHELL(call_menu), menu_item);
 
 	menu_item = gtk_menu_item_new_with_mnemonic("_Reject");
-	g_object_set_data(G_OBJECT(menu_item), "call", call);
+	g_object_set_data_full(G_OBJECT(menu_item), "call-id",
+			       g_strdup(call_id(call)), g_free);
 	g_signal_connect(G_OBJECT(menu_item), "activate",
 			G_CALLBACK(menu_on_incoming_call_reject), mod);
 	gtk_menu_shell_append(GTK_MENU_SHELL(call_menu), menu_item);
@@ -531,13 +544,10 @@ static void answer_activated(GSimpleAction *action, GVariant *parameter,
 			     gpointer arg)
 {
 	struct gtk_mod *mod = arg;
-	struct call *call = get_call_from_gvariant(parameter);
 	(void)action;
 
-	if (call) {
-		denotify_incoming_call(mod, call);
-		mqueue_push(mod->mq, MQ_ANSWER, call);
-	}
+	push_call_request(mod, MQ_ANSWER,
+			  g_variant_get_string(parameter, NULL));
 }
 
 
@@ -545,15 +555,10 @@ static void reject_activated(GSimpleAction *action, GVariant *parameter,
 				gpointer arg)
 {
 	struct gtk_mod *mod = arg;
-	struct call *call = get_call_from_gvariant(parameter);
 	(void)action;
 
-	if (call) {
-		denotify_incoming_call(mod, call);
-		add_history_menu_item(mod,call_peeruri(call), CALL_REJECTED,
-					call_peername(call));
-		mqueue_push(mod->mq, MQ_HANGUP, call);
-	}
+	push_call_request(mod, MQ_HANGUP,
+			  g_variant_get_string(parameter, NULL));
 }
 
 
@@ -924,7 +929,16 @@ static void mqueue_handler(int id, void *data, void *arg)
 		break;
 
 	case MQ_HANGUP:
-		call = data;
+		call = uag_call_find(data);
+		mem_deref(data);
+		if (!call)
+			break;
+
+		gdk_threads_enter();
+		denotify_incoming_call(mod, call);
+		add_history_menu_item(mod, call_peeruri(call), CALL_REJECTED,
+				      call_peername(call));
+		gdk_threads_leave();
 		ua_hangup(ua, call, 0, NULL);
 		break;
 
@@ -933,7 +947,14 @@ static void mqueue_handler(int id, void *data, void *arg)
 		break;
 
 	case MQ_ANSWER:
-		call = data;
+		call = uag_call_find(data);
+		mem_deref(data);
+		if (!call)
+			break;
+
+		gdk_threads_enter();
+		denotify_incoming_call(mod, call);
+		gdk_threads_leave();
 		err = ua_answer(ua, call, VIDMODE_ON);
 		add_history_menu_item(mod, call_peeruri(call),
 				CALL_INCOMING, call_peername(call));
