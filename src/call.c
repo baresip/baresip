@@ -495,7 +495,7 @@ static void menc_error_handler(int err, void *arg)
 }
 
 
-static void stream_mnatconn_handler(struct stream *strm, void *arg)
+static int stream_mnatconn_handler(struct stream *strm, void *arg)
 {
 	struct call *call = arg;
 	int err;
@@ -503,13 +503,11 @@ static void stream_mnatconn_handler(struct stream *strm, void *arg)
 
 	if (call->mencs) {
 		err = stream_start_mediaenc(strm);
-		if (err) {
-			call_event_handler(call, CALL_EVENT_CLOSED,
-					   "mediaenc failed %m", err);
-		}
-		else if (stream_is_ready(strm)) {
+		if (err)
+			return err;
+
+		if (stream_is_ready(strm))
 			stream_start_rtcp(strm);
-		}
 	}
 	else if (stream_is_ready(strm)) {
 
@@ -534,6 +532,8 @@ static void stream_mnatconn_handler(struct stream *strm, void *arg)
 			break;
 		}
 	}
+
+	return 0;
 }
 
 
