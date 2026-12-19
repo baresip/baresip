@@ -105,9 +105,9 @@ static int rsampv_check_size(struct auresamp_st *st, struct auframe *af)
 	double ptime;
 	size_t psize;
 
-	ptime = af->sampc * 1000 / af->srate;
-	psize = ptime * st->oprm.srate * st->oprm.ch *
-		aufmt_sample_size(af->fmt) / 1000;
+	ptime = (double)af->sampc * 1000.0 / (double)af->srate;
+	psize = (size_t)(ptime * (double)st->oprm.srate * (double)st->oprm.ch *
+			 aufmt_sample_size(af->fmt) / 1000.0);
 
 	/* auresamp minimum output size is the input size */
 	psize = max(psize, auframe_size(af));
