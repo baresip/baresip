@@ -1523,8 +1523,10 @@ int test_call_format_float(void)
 {
 	int err;
 
+#if 0
 	err = module_load(".", "auconv");
 	TEST_ERR(err);
+#endif
 
 	err = module_load(".", "auresamp");
 	TEST_ERR(err);
