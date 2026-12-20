@@ -53,6 +53,7 @@ void call_window_progress(struct call_window *);
 void call_window_established(struct call_window *);
 void call_window_transfer_failed(struct call_window *, const char *reason);
 bool call_window_is_for_call(struct call_window *, struct call *);
+void call_window_ua_shutdown(struct call_window *, const struct ua *);
 
 /* Dial Dialog */
 struct dial_dialog *dial_dialog_alloc(struct gtk_mod *,
