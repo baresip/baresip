@@ -14,6 +14,13 @@
 #include <baresip.h>
 #include "gtk_mod.h"
 
+/* Since GTK 3.24.35, gtk_window_present() waits for Wayland events
+ * (xdg-activation token), see wayland_event_source_raise_priority() */
+#if defined(GDK_WINDOWING_WAYLAND) && GTK_CHECK_VERSION(3, 24, 35)
+#define WAYLAND_PRESENT_WAITS 1
+#include <gdk/gdkwayland.h>
+#endif
+
 #ifdef USE_LIBNOTIFY
 #include <libnotify/notify.h>
 #endif
@@ -1054,6 +1061,43 @@ static void mqueue_handler(int id, void *data, void *arg)
 }
 
 
+#ifdef WAYLAND_PRESENT_WAITS
+/*
+ * The main (re) thread calls GTK with the GDK lock held, which may wait
+ * for Wayland events, e.g. gtk_window_present() does a roundtrip. GDK's
+ * Wayland event source prepares a read before poll() and completes it in
+ * its check(). GLib skips that check in an iteration where a source with
+ * higher priority is ready (G_PRIORITY_HIGH, e.g. GDBus, GDK frame clock).
+ * The read then stays pending while the GTK thread dispatches and waits
+ * for the GDK lock, and the roundtrip in the main thread waits for that
+ * read: deadlock. Give the event source the highest priority, so that
+ * its check always runs.
+ */
+static void wayland_event_source_raise_priority(void)
+{
+	GMainContext *ctx = g_main_context_default();
+	guint id;
+
+	if (!GDK_IS_WAYLAND_DISPLAY(gdk_display_get_default()))
+		return;
+
+	/* GDK has no getter for it, but names it */
+	for (id = 1; id <= 1024; id++) {
+		GSource *src = g_main_context_find_source_by_id(ctx, id);
+		const char *name = src ? g_source_get_name(src) : NULL;
+
+		if (name && g_str_has_prefix(name,
+					     "GDK Wayland Event source")) {
+			g_source_set_priority(src, G_PRIORITY_HIGH - 1);
+			return;
+		}
+	}
+
+	warning("gtk: GDK Wayland event source not found\n");
+}
+#endif
+
+
 static int gtk_thread(void *arg)
 {
 	struct gtk_mod *mod = arg;
@@ -1065,6 +1109,9 @@ static int gtk_thread(void *arg)
 
 	gdk_threads_init();
 	gtk_init(0, NULL);
+#ifdef WAYLAND_PRESENT_WAITS
+	wayland_event_source_raise_priority();
+#endif
 
 	g_set_application_name("baresip");
 	mod->app = g_application_new("com.github.baresip",
