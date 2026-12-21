@@ -48,7 +48,7 @@ jobs:
         #
         # curl https://src.fedoraproject.org/rpms/baresip/raw/rawhide/f/baresip.spec 2> /dev/null | \
         #   gawk 'sub(/^BuildRequires:\s*/, "") { \
-        #     if ($0 !~ /(openssl3|libre-devel|desktop-file-utils|svg)/) { \
+        #     if ($0 !~ /(openssl3|libre-devel|desktop-file-utils|gcc-toolset|libapp|svg)/) { \
         #     gsub(/^%{_bindir}/, "/usr/bin"); print "          \047" $0 "\047 \\" }}' | \
         #   sort -u | head -c -3
         #
@@ -58,6 +58,7 @@ jobs:
         dnf -y update && \
         dnf -y install rpm-build zlib-devel \
           'alsa-lib-devel' \
+          'cjson-devel' \
           'cmake' \
           'codec2-devel' \
           'fdk-aac-free-devel' \
