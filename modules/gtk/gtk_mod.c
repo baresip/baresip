@@ -399,15 +399,17 @@ static void update_ua_presence(struct gtk_mod *mod)
 	void *status;
 	GtkContainer *status_menu_cont = GTK_CONTAINER(mod->status_menu);
 	GList *items = gtk_container_get_children(status_menu_cont);
+	GList *it;
 
 	cur_status = ua_presence_status(gtk_current_ua());
 
-	for (; items; items = items->next) {
-		item = items->data;
+	for (it = items; it; it = it->next) {
+		item = it->data;
 		status = g_object_get_data(G_OBJECT(item), "presence");
 		if (cur_status == GPOINTER_TO_UINT(status))
 			break;
 	}
+	g_list_free(items);
 	if (!item)
 		return;
 
