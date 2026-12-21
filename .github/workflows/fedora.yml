@@ -65,6 +65,7 @@ jobs:
           'gcc' \
           'gcc-c++' \
           'libaom-devel' \
+          'libayatana-appindicator-gtk3-devel' \
           'libpng-devel' \
           'libsndfile-devel' \
           'libv4l-devel' \
