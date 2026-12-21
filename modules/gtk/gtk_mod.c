@@ -1281,6 +1281,9 @@ static int gtk_thread(void *arg)
 
 	mod->dial_dialog = mem_deref(mod->dial_dialog);
 
+	/* gtk_main() returns with the GDK lock held */
+	gdk_threads_leave();
+
 	return 0;
 }
 
@@ -1482,6 +1485,8 @@ static int module_init(void)
 
 static int module_close(void)
 {
+	GSList *wins, *w;
+
 	if (mod_obj.run) {
 		gdk_threads_enter();
 		gtk_main_quit();
@@ -1489,6 +1494,15 @@ static int module_close(void)
 	}
 	if (mod_obj.thread)
 		thrd_join(mod_obj.thread, NULL);
+
+	/* Call windows not closed by the user. Freed here in the main
+	 * thread, like on MQ_CLOSE, as they own a mqueue. */
+	wins = mod_obj.call_windows;
+	mod_obj.call_windows = NULL;
+	for (w = wins; w; w = w->next)
+		mem_deref(w->data);
+	g_slist_free(wins);
+
 	mod_obj.mq = mem_deref(mod_obj.mq);
 	aufilt_unregister(&vumeter);
 	vu_pending_clear(&mod_obj);
@@ -1500,7 +1514,6 @@ static int module_close(void)
 #endif
 
 	g_slist_free(mod_obj.accounts_menu_group);
-	g_slist_free(mod_obj.call_windows);
 	g_slist_free(mod_obj.incoming_call_menus);
 
 	bevent_unregister(event_handler);
