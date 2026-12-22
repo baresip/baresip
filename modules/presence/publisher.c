@@ -34,7 +34,7 @@ static void response_handler(int err, const struct sip_msg *msg, void *arg)
 	const struct sip_hdr *etag_hdr;
 
 	if (err)
-		return;
+		goto out;
 
 	if (msg->scode < 200) {
 		return;
@@ -43,7 +43,7 @@ static void response_handler(int err, const struct sip_msg *msg, void *arg)
 	if (msg->scode < 300) {
 
 		if (pub->expires == 0)
-			return;
+			goto out;
 
 		etag_hdr = sip_msg_xhdr(msg, "SIP-ETag");
 		if (etag_hdr) {
@@ -71,7 +71,8 @@ static void response_handler(int err, const struct sip_msg *msg, void *arg)
 			account_aor(acc), msg->scode, &msg->reason);
 	}
 
-	return;
+ out:
+	mem_deref(pub);
 }
 
 
@@ -131,6 +132,9 @@ static int publish(struct publisher *pub)
 
 	mb->pos = 0;
 
+	if (pub->expires)
+		mem_ref(pub);
+
 	err = sip_req_send(pub->ua, "PUBLISH", aor,
 			   pub->expires ? response_handler : NULL,
 			   pub,
@@ -152,6 +156,8 @@ static int publish(struct publisher *pub)
 			   mbuf_get_left(mb));
 	if (err) {
 		warning("publisher: send PUBLISH: (%m)\n", err);
+		if (pub->expires)
+			mem_deref(pub);
 	}
 
 out:
