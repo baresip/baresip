@@ -1301,6 +1301,7 @@ int config_write_template(const char *file, const struct config *cfg)
 			"\n# GTK\n"
 			"#gtk_clean_number\tno\n"
 			"#gtk_use_status_icon\tyes\n"
+			"#gtk_tray_icon\t\tauto\t# auto, sni, xembed\n"
 			"gtk_use_window\tyes\n"
 			);
 
