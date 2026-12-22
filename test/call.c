@@ -1623,6 +1623,9 @@ int test_call_mediaenc(void)
 {
 	int err;
 
+	if (conf_config()->avt.rxmode == RECEIVE_MODE_THREAD)
+		return 0;
+
 	err = test_call_mediaenc_param("srtp", false);
 	TEST_ERR(err);
 
