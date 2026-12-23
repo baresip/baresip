@@ -460,9 +460,11 @@ static void update_all_remote_addr(struct list *streaml,
 }
 
 
-void stream_mnat_connected(struct stream *strm, const struct sa *raddr1,
-			   const struct sa *raddr2)
+int stream_mnat_connected(struct stream *strm, const struct sa *raddr1,
+			  const struct sa *raddr2)
 {
+	int err;
+
 	info("stream: '%s' mnat '%s' connected: raddr %J %J\n",
 	     media_name(strm->type),
 	     strm->mnat->id, raddr1, raddr2);
@@ -470,7 +472,7 @@ void stream_mnat_connected(struct stream *strm, const struct sa *raddr1,
 	if (bundle_state(stream_bundle(strm)) == BUNDLE_MUX) {
 		warning("stream: unexpected mnat connected"
 			" in bundle state Mux\n");
-		return;
+		return 0;
 	}
 
 	mtx_lock(strm->tx.lock);
@@ -489,8 +491,11 @@ void stream_mnat_connected(struct stream *strm, const struct sa *raddr1,
 		update_all_remote_addr(strm->le.list, raddr1);
 	}
 
-	if (strm->mnatconnh)
-		strm->mnatconnh(strm, strm->sess_arg);
+	if (strm->mnatconnh) {
+		err = strm->mnatconnh(strm, strm->sess_arg);
+		if (err)
+			return err;
+	}
 
 	if (bundle_state(stream_bundle(strm)) == BUNDLE_BASE) {
 
@@ -503,13 +508,24 @@ void stream_mnat_connected(struct stream *strm, const struct sa *raddr1,
 
 				x->mnat_connected = true;
 
-				if (x->mnatconnh)
-					x->mnatconnh(x, x->sess_arg);
+				if (x->mnatconnh) {
+					err = x->mnatconnh(x, x->sess_arg);
+					if (err)
+						return err;
+				}
 			}
 		}
 	}
 
 	stream_enable_tx(strm, true);
+
+	return 0;
+}
+
+
+void stream_mnat_failed(struct stream *strm, int err)
+{
+	stream_close(strm, err);
 }
 
 
