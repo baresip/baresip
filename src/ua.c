@@ -931,14 +931,23 @@ int ua_call_alloc(struct call **callp, struct ua *ua,
 	}
 	else if (sa_isset(&ua->dst, SA_ADDR)) {
 		laddr = net_laddr_for(net, &ua->dst);
-		if (!sa_isset(laddr, SA_ADDR)) {
-			warning("ua: no laddr for %j\n", &ua->dst);
-			sa_init(&ua->dst, AF_UNSPEC);
-			return EINVAL;
+		if (sa_isset(laddr, SA_ADDR)) {
+			sa_cpy(&cprm.laddr, laddr);
+		}
+		else {
+			err = net_route_laddr_get(net, &ua->dst, &cprm.laddr);
+			if (err) {
+				warning("ua: no laddr for %j (%m)\n",
+					&ua->dst, err);
+				sa_init(&ua->dst, AF_UNSPEC);
+				return EINVAL;
+			}
+
+			info("ua: using untracked laddr %j for %j\n",
+			     &cprm.laddr, &ua->dst);
 		}
 
 		sa_init(&ua->dst, AF_UNSPEC);
-		sa_cpy(&cprm.laddr, laddr);
 	}
 	else {
 		net_default_source_addr_get(af, &cprm.laddr);

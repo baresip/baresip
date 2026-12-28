@@ -2563,6 +2563,91 @@ int test_call_ipv6ll(void)
 }
 
 
+static bool find_ipv4(const char *ifname, const struct sa *sa, void *arg)
+{
+	(void)ifname;
+
+	if (sa_af(sa) != AF_INET || sa_is_loopback(sa) || sa_is_linklocal(sa))
+		return false;
+
+	sa_cpy(arg, sa);
+
+	/* some OSes can not connect to port 0 */
+	sa_set_port(arg, 5060);
+	return true;
+}
+
+
+/*
+ * Incoming call when the local address with the route to the SDP offer is not
+ * in the list of local addresses, e.g. behind a split-tunnel VPN
+ */
+int test_call_untracked_laddr(void)
+{
+	struct fixture fix = {0}, *f = &fix;
+	struct cancel_rule *cr;
+	struct network *net = baresip_network();
+	struct sa ip, dst;
+	bool removed = false;
+	char uri[64];
+	int err = 0;
+
+	sa_init(&ip, AF_UNSPEC);
+	net_laddr_apply(net, find_ipv4, &ip);
+	if (!sa_isset(&ip, SA_ADDR)) {
+		info("no IPv4 address -- skipping test %s\n", __func__);
+		return 0;
+	}
+
+	err = module_load(".", "ausine");
+	TEST_ERR(err);
+
+	fixture_init(f);
+
+	f->behaviour = BEHAVIOUR_ANSWER;
+	f->estab_action = ACTION_NOTHING;
+
+	cancel_rule_new(BEVENT_CALL_RTPESTAB, f->b.ua, 1, 0, 1);
+	cancel_rule_and(BEVENT_CALL_RTPESTAB, f->a.ua, 0, 0, 1);
+
+	/* Make a call from A to B, the SDP offer has the address ip */
+	err = sip_transp_laddr(uag_sip(), &dst, SIP_TRANSP_UDP, &ip);
+	TEST_ERR(err);
+	re_snprintf(uri, sizeof(uri), "sip:b@%J", &dst);
+	err = ua_connect(f->a.ua, 0, NULL, uri, VIDMODE_OFF);
+	TEST_ERR(err);
+
+	/* B gets the INVITE in the main-loop, now without the address */
+	err = net_rm_address(net, &ip);
+	TEST_ERR(err);
+	removed = true;
+	ASSERT_TRUE(!net_laddr_for(net, &ip));
+
+	err = re_main_timeout(5000);
+	TEST_ERR(err);
+	TEST_ERR(fix.err);
+
+	ASSERT_EQ(1, fix.a.n_established);
+	ASSERT_EQ(0, fix.a.close_scode);
+	ASSERT_EQ(1, fix.b.n_incoming);
+	ASSERT_EQ(1, fix.b.n_established);
+	ASSERT_TRUE(fix.a.n_rtpestab > 0);
+	ASSERT_TRUE(fix.b.n_rtpestab > 0);
+
+	/* A sends its media to the address that B put in the answer */
+	ASSERT_TRUE(sa_cmp(&ip, sdp_media_raddr(stream_sdpmedia(audio_strm(
+			call_audio(ua_call(fix.a.ua))))), SA_ADDR));
+
+ out:
+	if (removed)
+		(void)net_add_address(net, &ip);
+	fixture_close(f);
+	module_unload("ausine");
+
+	return err;
+}
+
+
 /*
  * Test: Call hold and resume with various media directions.
  *

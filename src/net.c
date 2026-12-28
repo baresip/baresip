@@ -680,6 +680,44 @@ const struct sa *net_laddr_for(const struct network *net,
 }
 
 
+/**
+ * Get the local IP address that the OS uses to reach a destination, also if
+ * it is not in the list of local addresses. The list can miss it, e.g. if the
+ * application tracks only the addresses of a split-tunnel VPN. The address
+ * has to pass the network config (net_interface, address family, link-local).
+ *
+ * @param net   Network instance
+ * @param dst   Destination IP address
+ * @param laddr Returned local IP address, set only on success
+ *
+ * @return 0 if success, otherwise errorcode
+ */
+int net_route_laddr_get(const struct network *net, const struct sa *dst,
+			struct sa *laddr)
+{
+	char ifname[256] = "";
+	struct sa ip;
+	int err;
+
+	if (!net || !laddr || !sa_isset(dst, SA_ADDR))
+		return EINVAL;
+
+	err = net_dst_source_addr_get(dst, &ip);
+	if (err)
+		return err;
+
+	/* the name can be hidden, then only a set net_interface rejects */
+	(void)net_if_getname(ifname, sizeof(ifname), sa_af(&ip), &ip);
+
+	if (!net_ifaddr_filter(net, ifname, &ip))
+		return EADDRNOTAVAIL;
+
+	sa_cpy(laddr, &ip);
+
+	return 0;
+}
+
+
 static bool laddr_cmp(struct le *le, void *arg)
 {
 	struct laddr *laddr = le->data;
