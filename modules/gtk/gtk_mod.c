@@ -14,15 +14,27 @@
 #include <baresip.h>
 #include "gtk_mod.h"
 
+#ifdef GDK_WINDOWING_WAYLAND
+#include <gdk/gdkwayland.h>
+#endif
+
 /* Since GTK 3.24.35, gtk_window_present() waits for Wayland events
  * (xdg-activation token), see wayland_event_source_raise_priority() */
 #if defined(GDK_WINDOWING_WAYLAND) && GTK_CHECK_VERSION(3, 24, 35)
 #define WAYLAND_PRESENT_WAITS 1
-#include <gdk/gdkwayland.h>
 #endif
 
 #ifdef USE_LIBNOTIFY
 #include <libnotify/notify.h>
+#endif
+
+#ifdef USE_APPINDICATOR
+#ifdef USE_AYATANA_APPINDICATOR
+#include <libayatana-appindicator/app-indicator.h>
+#else
+#include <libappindicator/app-indicator.h>
+#endif
+#include <libdbusmenu-glib/menuitem.h>
 #endif
 
 #if GLIB_CHECK_VERSION(2,40,0) || defined(USE_LIBNOTIFY)
@@ -46,6 +58,14 @@
  */
 
 
+/* Tray icon type, config gtk_tray_icon */
+enum gtk_tray_icon {
+	GTK_TRAY_AUTO = 0,   /* auto-detect, see tray_use_indicator() */
+	GTK_TRAY_SNI,        /* StatusNotifierItem via AppIndicator */
+	GTK_TRAY_XEMBED,     /* GtkStatusIcon (XEmbed system tray) */
+};
+
+
 struct gtk_mod {
 	thrd_t thread;
 	bool run;
@@ -54,6 +74,9 @@ struct gtk_mod {
 	int call_history_length;
 	GApplication *app;
 	GtkStatusIcon *status_icon;
+#ifdef USE_APPINDICATOR
+	AppIndicator *indicator;
+#endif
 	GtkWidget *app_menu;
 	GtkWidget *contacts_menu;
 	GtkWidget *accounts_menu;
@@ -67,6 +90,7 @@ struct gtk_mod {
 	GSList *incoming_call_menus;
 	bool clean_number;
 	bool use_status_icon;
+	enum gtk_tray_icon tray_icon;
 	bool use_window;
 	struct ua *ua_cur;
 	bool icon_call_missed;
@@ -107,6 +131,141 @@ static GActionEntry app_entries[] = {
 	{"answer", answer_activated, "s", NULL, NULL, {0} },
 	{"reject", reject_activated, "s", NULL, NULL, {0} },
 };
+
+
+/*
+ * With AppIndicator the menu is exported over D-Bus (dbusmenu) and only
+ * visible items are exported, so items added later must be shown.
+ * Otherwise all items are shown in popup_menu().
+ */
+static void tray_menu_item_show(const struct gtk_mod *mod, GtkWidget *item)
+{
+#ifdef USE_APPINDICATOR
+	if (mod->indicator)
+		gtk_widget_show_all(item);
+#else
+	(void)mod;
+	(void)item;
+#endif
+}
+
+
+#ifdef USE_APPINDICATOR
+static gboolean tray_menu_item_destroy_handler(gpointer arg)
+{
+	gtk_widget_destroy(arg);
+	return G_SOURCE_REMOVE;
+}
+#endif
+
+
+/*
+ * Remove a menu item and destroy it.
+ *
+ * With AppIndicator, dbusmenu queues events from the panel (e.g. "closed"
+ * when the panel closes the menu after Accept/Reject, or a click) and
+ * libdbusmenu-gtk handles them later with the plain widget pointer. So
+ * remove the item now, which removes it from dbusmenu, but destroy it only
+ * after these events (lower priority).
+ */
+static void tray_menu_item_destroy(struct gtk_mod *mod, GtkWidget *item)
+{
+#ifdef USE_APPINDICATOR
+	if (mod->indicator) {
+		GtkWidget *parent = gtk_widget_get_parent(item);
+
+		g_object_ref(item);
+		if (parent)
+			gtk_container_remove(GTK_CONTAINER(parent), item);
+		g_idle_add_full(G_PRIORITY_LOW, tray_menu_item_destroy_handler,
+				item, g_object_unref);
+		return;
+	}
+#else
+	(void)mod;
+#endif
+	gtk_widget_destroy(item);
+}
+
+
+static void tray_icon_set(struct gtk_mod *mod, const gchar *icon_name)
+{
+#ifdef USE_APPINDICATOR
+	if (mod->indicator) {
+		app_indicator_set_icon_full(mod->indicator, icon_name,
+					    "baresip");
+		return;
+	}
+#endif
+	gtk_status_icon_set_from_icon_name(mod->status_icon, icon_name);
+}
+
+
+/* GDK lock for GTK thread code that runs outside of GDK events with SNI */
+static void tray_lock(const struct gtk_mod *mod)
+{
+#ifdef USE_APPINDICATOR
+	if (mod->indicator)
+		gdk_threads_enter();
+#else
+	(void)mod;
+#endif
+}
+
+
+static void tray_unlock(const struct gtk_mod *mod)
+{
+#ifdef USE_APPINDICATOR
+	if (mod->indicator)
+		gdk_threads_leave();
+#else
+	(void)mod;
+#endif
+}
+
+
+#ifdef USE_APPINDICATOR
+/*
+ * GDK lock, recursive
+ *
+ * The main (re) thread changes GTK widgets with gdk_threads_enter() held,
+ * GDK takes it in the GTK thread for its input events. With
+ * StatusNotifierItem, menu items are activated over D-Bus (dbusmenu)
+ * from other main loop sources, without that lock. So the GTK thread
+ * takes it then itself (tray_lock()), also when already held for a GDK
+ * event (AppIndicator's GtkStatusIcon fallback), so it must be recursive.
+ */
+static struct {
+	GMutex mutex;
+	GCond cond;
+	GThread *owner;
+	guint depth;
+} gdk_lock;
+
+
+static void gdk_lock_enter(void)
+{
+	GThread *self = g_thread_self();
+
+	g_mutex_lock(&gdk_lock.mutex);
+	while (gdk_lock.owner && gdk_lock.owner != self)
+		g_cond_wait(&gdk_lock.cond, &gdk_lock.mutex);
+	gdk_lock.owner = self;
+	++gdk_lock.depth;
+	g_mutex_unlock(&gdk_lock.mutex);
+}
+
+
+static void gdk_lock_leave(void)
+{
+	g_mutex_lock(&gdk_lock.mutex);
+	if (gdk_lock.owner == g_thread_self() && --gdk_lock.depth == 0) {
+		gdk_lock.owner = NULL;
+		g_cond_broadcast(&gdk_lock.cond);
+	}
+	g_mutex_unlock(&gdk_lock.mutex);
+}
+#endif
 
 
 static void gtk_current_ua_set(struct ua *ua)
@@ -150,9 +309,10 @@ static void push_call_request(struct gtk_mod *mod, int id,
 
 static void menu_on_about(GtkMenuItem *menuItem, gpointer arg)
 {
+	struct gtk_mod *mod = arg;
 	(void)menuItem;
-	(void)arg;
 
+	tray_lock(mod);
 	gtk_show_about_dialog(NULL,
 			"program-name", "baresip",
 			      "version", baresip_version(),
@@ -162,6 +322,7 @@ static void menu_on_about(GtkMenuItem *menuItem, gpointer arg)
 			"website", WEBSITE,
 			"license", LICENSE,
 			NULL);
+	tray_unlock(mod);
 }
 
 
@@ -179,9 +340,12 @@ static void menu_on_dial(GtkMenuItem *menuItem, gpointer arg)
 {
 	struct gtk_mod *mod = arg;
 	(void)menuItem;
+
+	tray_lock(mod);
 	if (!mod->dial_dialog)
 		 mod->dial_dialog = dial_dialog_alloc(mod, NULL);
 	dial_dialog_show(mod->dial_dialog);
+	tray_unlock(mod);
 }
 
 
@@ -229,12 +393,13 @@ static void init_contacts_menu(struct gtk_mod *mod)
 		gtk_menu_shell_append(contacts_menu, item);
 		g_signal_connect(G_OBJECT(item), "activate",
 				G_CALLBACK(menu_on_dial_contact), mod);
+		tray_menu_item_show(mod, item);
 	}
 }
 
 
-static void add_history_menu_item(struct gtk_mod *mod, const char *uri,
-					int call_type, const char *info)
+static void history_menu_add(struct gtk_mod *mod, const char *uri,
+			     int call_type, const char *info)
 {
 	GtkWidget *item, *history_item;
 	GtkMenuShell *history_menu = GTK_MENU_SHELL(mod->history_menu);
@@ -250,7 +415,8 @@ static void add_history_menu_item(struct gtk_mod *mod, const char *uri,
 		/* Remove old call history */
 		list = gtk_container_get_children(GTK_CONTAINER(history_menu));
 		history_item = GTK_WIDGET(list->data);
-		gtk_widget_destroy(history_item);
+		tray_menu_item_destroy(mod, history_item);
+		g_list_free(list);
 
 	}
 
@@ -302,6 +468,7 @@ static void add_history_menu_item(struct gtk_mod *mod, const char *uri,
 	gtk_menu_shell_append(history_menu, item);
 	g_signal_connect(G_OBJECT(item), "activate",
 		G_CALLBACK(menu_on_dial_history), mod);
+	tray_menu_item_show(mod, item);
 }
 
 
@@ -346,48 +513,267 @@ static void menu_on_incoming_call_reject(GtkMenuItem *menuItem,
 #endif
 
 
-static GtkMenuItem *accounts_menu_add_item(struct gtk_mod *mod,
-						struct ua *ua)
+static GtkMenuItem *accounts_menu_new_item(struct gtk_mod *mod,
+					   const struct ua *ua,
+					   const char *label, bool active)
 {
 	GtkMenuShell *accounts_menu = GTK_MENU_SHELL(mod->accounts_menu);
 	GtkWidget *item;
 	GSList *group = mod->accounts_menu_group;
-	struct ua *ua_current = gtk_current_ua();
-	char buf[256];
 
-	re_snprintf(buf, sizeof buf, "%s%s", account_aor(ua_account(ua)),
-			ua_isregistered(ua) ? " (OK)" : "");
-	item = gtk_radio_menu_item_new_with_label(group, buf);
+	item = gtk_radio_menu_item_new_with_label(group, label);
 	group = gtk_radio_menu_item_get_group(
 			GTK_RADIO_MENU_ITEM (item));
-	if (ua == ua_current)
+	if (active)
 		gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(item),
 				TRUE);
-	g_object_set_data(G_OBJECT(item), "ua", ua);
+	g_object_set_data(G_OBJECT(item), "ua", (void *)ua);
 	g_signal_connect(item, "toggled",
 			G_CALLBACK(menu_on_account_toggled), mod);
 	gtk_menu_shell_append(accounts_menu, item);
 	mod->accounts_menu_group = group;
+	tray_menu_item_show(mod, item);
 
 	return GTK_MENU_ITEM(item);
+}
+
+
+static GtkMenuItem *accounts_menu_add_item(struct gtk_mod *mod,
+						struct ua *ua)
+{
+	char buf[256];
+
+	re_snprintf(buf, sizeof buf, "%s%s", account_aor(ua_account(ua)),
+			ua_isregistered(ua) ? " (OK)" : "");
+
+	return accounts_menu_new_item(mod, ua, buf, ua == gtk_current_ua());
+}
+
+
+static GtkMenuItem *accounts_menu_find_item(struct gtk_mod *mod,
+					    const struct ua *ua)
+{
+	GList *items = gtk_container_get_children(
+				GTK_CONTAINER(mod->accounts_menu));
+	GtkMenuItem *item = NULL;
+	GList *l;
+
+	for (l = items; l; l = l->next) {
+		if (ua == g_object_get_data(G_OBJECT(l->data), "ua")) {
+			item = l->data;
+			break;
+		}
+	}
+
+	g_list_free(items);
+	return item;
 }
 
 
 static GtkMenuItem *accounts_menu_get_item(struct gtk_mod *mod,
 					   struct ua *ua)
 {
-	GtkMenuItem *item;
-	GtkContainer *accounts_menu_cont = GTK_CONTAINER(mod->accounts_menu);
-	GList *items = gtk_container_get_children(accounts_menu_cont);
-
-	for (; items; items = items->next) {
-		item = items->data;
-		if (ua == g_object_get_data(G_OBJECT(item), "ua"))
-			return item;
-	}
+	GtkMenuItem *item = accounts_menu_find_item(mod, ua);
 
 	/* Add new account not yet in menu */
-	return accounts_menu_add_item(mod, ua);
+	return item ? item : accounts_menu_add_item(mod, ua);
+}
+
+
+/* The account item may not exist yet, then it is added (as current) */
+static void accounts_menu_set_label(struct gtk_mod *mod, const struct ua *ua,
+				    const char *label, bool current)
+{
+	GtkMenuItem *item = accounts_menu_find_item(mod, ua);
+
+	if (!item)
+		item = accounts_menu_new_item(mod, ua, label, current);
+
+	gtk_menu_item_set_label(item, label);
+}
+
+
+/*
+ * Incoming call submenu. Items are matched by call-id, the call may
+ * already be gone when the menu is changed.
+ */
+static void incoming_call_menu_add(struct gtk_mod *mod, const char *cid,
+				   const char *peeruri)
+{
+	GtkWidget *call_menu;
+	GtkWidget *call_item;
+	GtkWidget *menu_item;
+
+	call_menu = gtk_menu_new();
+	call_item = gtk_menu_item_new_with_mnemonic("_Incoming call");
+	g_object_set_data_full(G_OBJECT(call_item), "call-id",
+			       g_strdup(cid), g_free);
+	gtk_menu_item_set_submenu(GTK_MENU_ITEM(call_item), call_menu);
+	gtk_menu_shell_prepend(GTK_MENU_SHELL(mod->app_menu), call_item);
+	mod->incoming_call_menus = g_slist_append(mod->incoming_call_menus,
+						  call_item);
+
+	menu_item = gtk_menu_item_new_with_label(peeruri);
+	gtk_widget_set_sensitive(menu_item, FALSE);
+	gtk_menu_shell_append(GTK_MENU_SHELL(call_menu), menu_item);
+
+	menu_item = gtk_menu_item_new_with_mnemonic("_Accept");
+	g_object_set_data_full(G_OBJECT(menu_item), "call-id",
+			       g_strdup(cid), g_free);
+	g_signal_connect(G_OBJECT(menu_item), "activate",
+			G_CALLBACK(menu_on_incoming_call_answer), mod);
+	gtk_menu_shell_append(GTK_MENU_SHELL(call_menu), menu_item);
+
+	menu_item = gtk_menu_item_new_with_mnemonic("_Reject");
+	g_object_set_data_full(G_OBJECT(menu_item), "call-id",
+			       g_strdup(cid), g_free);
+	g_signal_connect(G_OBJECT(menu_item), "activate",
+			G_CALLBACK(menu_on_incoming_call_reject), mod);
+	gtk_menu_shell_append(GTK_MENU_SHELL(call_menu), menu_item);
+
+	tray_menu_item_show(mod, call_menu);
+	tray_menu_item_show(mod, call_item);
+}
+
+
+static void incoming_call_menu_remove(struct gtk_mod *mod, const char *cid)
+{
+	GSList *item, *next;
+
+	for (item = mod->incoming_call_menus; item; item = next) {
+		GtkWidget *menu_item = item->data;
+		next = item->next;
+
+		if (!g_strcmp0(cid, g_object_get_data(G_OBJECT(menu_item),
+						       "call-id"))) {
+			tray_menu_item_destroy(mod, menu_item);
+			mod->incoming_call_menus =
+				g_slist_delete_link(mod->incoming_call_menus,
+							item);
+		}
+	}
+}
+
+
+/*
+ * Tray changes requested by the main (re) thread.
+ *
+ * With StatusNotifierItem, dbusmenu exports the GTK menu over D-Bus from
+ * the GTK thread and mirrors every menu change into its own objects, so
+ * the menu must only be changed there: the main thread passes the change
+ * with copied data. With GtkStatusIcon the change is done directly, as
+ * before, with the GDK lock held by the caller.
+ */
+enum tray_job_type {
+	TRAY_JOB_INCOMING_ADD,     /* a: call-id, b: peer URI    */
+	TRAY_JOB_INCOMING_REMOVE,  /* a: call-id                 */
+	TRAY_JOB_HISTORY,          /* a: URI, b: info, call_type */
+	TRAY_JOB_ACCOUNT,          /* a: label, ua, current      */
+	TRAY_JOB_ICON,             /* a: icon name               */
+};
+
+struct tray_job {
+	struct gtk_mod *mod;
+	enum tray_job_type type;
+	char *a;
+	char *b;
+	int call_type;
+	const struct ua *ua;       /* compared only, never dereferenced */
+	bool current;
+};
+
+
+static struct tray_job *tray_job_new(struct gtk_mod *mod,
+				     enum tray_job_type type,
+				     const char *a, const char *b)
+{
+	struct tray_job *job = g_new0(struct tray_job, 1);
+
+	job->mod  = mod;
+	job->type = type;
+	job->a    = g_strdup(a);
+	job->b    = g_strdup(b);
+
+	return job;
+}
+
+
+static void tray_job_free(gpointer arg)
+{
+	struct tray_job *job = arg;
+
+	g_free(job->a);
+	g_free(job->b);
+	g_free(job);
+}
+
+
+static void tray_job_run(struct tray_job *job)
+{
+	struct gtk_mod *mod = job->mod;
+
+	switch (job->type) {
+
+	case TRAY_JOB_INCOMING_ADD:
+		incoming_call_menu_add(mod, job->a, job->b);
+		break;
+
+	case TRAY_JOB_INCOMING_REMOVE:
+		incoming_call_menu_remove(mod, job->a);
+		break;
+
+	case TRAY_JOB_HISTORY:
+		history_menu_add(mod, job->a, job->call_type, job->b);
+		break;
+
+	case TRAY_JOB_ACCOUNT:
+		accounts_menu_set_label(mod, job->ua, job->a, job->current);
+		break;
+
+	case TRAY_JOB_ICON:
+		tray_icon_set(mod, job->a);
+		break;
+	}
+}
+
+
+#ifdef USE_APPINDICATOR
+static gboolean tray_job_handler(gpointer arg)
+{
+	struct tray_job *job = arg;
+
+	tray_lock(job->mod);
+	tray_job_run(job);
+	tray_unlock(job->mod);
+
+	return G_SOURCE_REMOVE;
+}
+#endif
+
+
+static void tray_job_post(struct tray_job *job)
+{
+#ifdef USE_APPINDICATOR
+	if (job->mod->indicator) {
+		/* always runs in the GTK thread, in order */
+		g_idle_add_full(G_PRIORITY_DEFAULT, tray_job_handler, job,
+				tray_job_free);
+		return;
+	}
+#endif
+	tray_job_run(job);
+	tray_job_free(job);
+}
+
+
+static void add_history_menu_item(struct gtk_mod *mod, const char *uri,
+				  int call_type, const char *info)
+{
+	struct tray_job *job;
+
+	job = tray_job_new(mod, TRAY_JOB_HISTORY, uri, info);
+	job->call_type = call_type;
+	tray_job_post(job);
 }
 
 
@@ -440,11 +826,15 @@ static const char *ua_event_reg_str(enum bevent_ev ev)
 static void accounts_menu_set_status(struct gtk_mod *mod,
 					struct ua *ua, enum bevent_ev ev)
 {
-	GtkMenuItem *item = accounts_menu_get_item(mod, ua);
+	struct tray_job *job;
 	char buf[256];
 	re_snprintf(buf, sizeof buf, "%s (%s)", account_aor(ua_account(ua)),
 			ua_event_reg_str(ev));
-	gtk_menu_item_set_label(item, buf);
+
+	job = tray_job_new(mod, TRAY_JOB_ACCOUNT, buf, NULL);
+	job->ua = ua;
+	job->current = ua == gtk_current_ua();
+	tray_job_post(job);
 }
 
 
@@ -454,8 +844,6 @@ static void notify_incoming_call(struct gtk_mod *mod,
 {
 	char title[128];
 	const char *msg = call_peeruri(call);
-	GtkWidget *call_menu;
-	GtkWidget *menu_item;
 
 #if defined(USE_LIBNOTIFY)
 	NotifyNotification *notification;
@@ -504,41 +892,14 @@ static void notify_incoming_call(struct gtk_mod *mod,
 	(void)title;
 #endif
 
-	/* Add incoming call to the app menu */
-	call_menu = gtk_menu_new();
-	menu_item = gtk_menu_item_new_with_mnemonic("_Incoming call");
-	g_object_set_data(G_OBJECT(menu_item), "call", call);
-	gtk_menu_item_set_submenu(GTK_MENU_ITEM(menu_item),
-			call_menu);
-	gtk_menu_shell_prepend(GTK_MENU_SHELL(mod->app_menu), menu_item);
-	mod->incoming_call_menus = g_slist_append(mod->incoming_call_menus,
-			menu_item);
-
-	menu_item = gtk_menu_item_new_with_label(call_peeruri(call));
-	gtk_widget_set_sensitive(menu_item, FALSE);
-	gtk_menu_shell_append(GTK_MENU_SHELL(call_menu), menu_item);
-
-	menu_item = gtk_menu_item_new_with_mnemonic("_Accept");
-	g_object_set_data_full(G_OBJECT(menu_item), "call-id",
-			       g_strdup(call_id(call)), g_free);
-	g_signal_connect(G_OBJECT(menu_item), "activate",
-			G_CALLBACK(menu_on_incoming_call_answer), mod);
-	gtk_menu_shell_append(GTK_MENU_SHELL(call_menu), menu_item);
-
-	menu_item = gtk_menu_item_new_with_mnemonic("_Reject");
-	g_object_set_data_full(G_OBJECT(menu_item), "call-id",
-			       g_strdup(call_id(call)), g_free);
-	g_signal_connect(G_OBJECT(menu_item), "activate",
-			G_CALLBACK(menu_on_incoming_call_reject), mod);
-	gtk_menu_shell_append(GTK_MENU_SHELL(call_menu), menu_item);
+	tray_job_post(tray_job_new(mod, TRAY_JOB_INCOMING_ADD,
+				   call_id(call), call_peeruri(call)));
 }
 #endif
 
 
 static void denotify_incoming_call(struct gtk_mod *mod, struct call *call)
 {
-	GSList *item, *next;
-
 #if GLIB_CHECK_VERSION(2,40,0)
 	char id[64];
 
@@ -547,18 +908,8 @@ static void denotify_incoming_call(struct gtk_mod *mod, struct call *call)
 	g_application_withdraw_notification(mod->app, id);
 #endif
 
-	/* Remove call submenu */
-	for (item = mod->incoming_call_menus; item; item = next) {
-		GtkWidget *menu_item = item->data;
-		next = item->next;
-
-		if (call == g_object_get_data(G_OBJECT(menu_item), "call")) {
-			gtk_widget_destroy(menu_item);
-			mod->incoming_call_menus =
-				g_slist_delete_link(mod->incoming_call_menus,
-							item);
-		}
-	}
+	tray_job_post(tray_job_new(mod, TRAY_JOB_INCOMING_REMOVE,
+				   call_id(call), NULL));
 }
 
 
@@ -728,10 +1079,10 @@ static void event_handler(enum bevent_ev ev, struct bevent *event, void *arg)
 				CALL_MISSED, call_peername(call));
 
 			if (mod->use_status_icon)
-				gtk_status_icon_set_from_icon_name(
-					mod->status_icon,
+				tray_job_post(tray_job_new(mod, TRAY_JOB_ICON,
 					(mod->icon_call_missed) ?
-					"call-missed-symbolic" : "call-stop");
+					"call-missed-symbolic" : "call-stop",
+					NULL));
 
 			if (mod->use_window)
 				gtk_button_set_image(
@@ -828,9 +1179,8 @@ static void message_handler(struct ua *ua,
 #endif
 
 
-static void popup_menu(struct gtk_mod *mod, GdkEventButton *event)
+static void app_menu_update(struct gtk_mod *mod)
 {
-	(void)event;
 	if (!mod->contacts_inited) {
 		init_contacts_menu(mod);
 		mod->contacts_inited = TRUE;
@@ -839,11 +1189,222 @@ static void popup_menu(struct gtk_mod *mod, GdkEventButton *event)
 	/* Update things that may have been changed through another UI */
 	update_current_accounts_menu_item(mod);
 	update_ua_presence(mod);
+}
+
+
+static void popup_menu(struct gtk_mod *mod, GdkEventButton *event)
+{
+	(void)event;
+	app_menu_update(mod);
 
 	gtk_widget_show_all(mod->app_menu);
 
 	gtk_menu_popup_at_pointer(GTK_MENU(mod->app_menu), NULL);
 }
+
+
+#ifdef USE_APPINDICATOR
+/*
+ * The tray menu is about to be opened. This replaces the button press
+ * on the GtkStatusIcon: update the menu and reset the tray icon.
+ */
+static void indicator_menu_opening(struct gtk_mod *mod)
+{
+	tray_lock(mod);
+	app_menu_update(mod);
+	tray_icon_set(mod, "call-start");
+	tray_unlock(mod);
+}
+
+
+/* StatusNotifierItem host: AboutToShow(0) on the root menu */
+static gboolean indicator_on_about_to_show(GObject *root, gpointer arg)
+{
+	(void)root;
+	indicator_menu_opening(arg);
+	return FALSE;
+}
+
+
+/* StatusNotifierItem host: Event(0, "opened") on the root menu */
+static gboolean indicator_on_opened(GObject *root, const gchar *name,
+				    GVariant *value, guint timestamp,
+				    gpointer arg)
+{
+	(void)root;
+	(void)name;
+	(void)value;
+	(void)timestamp;
+	indicator_menu_opening(arg);
+	return FALSE;
+}
+
+
+/* No StatusNotifierItem host: AppIndicator falls back to a GtkStatusIcon
+ * and pops up the menu itself */
+static void indicator_on_menu_map(GtkWidget *menu, gpointer arg)
+{
+	(void)menu;
+	indicator_menu_opening(arg);
+}
+
+
+/*
+ * dbusmenu marks an entry as submenu only once its first child is added.
+ * Plasma creates a submenu only for entries that are marked when it reads
+ * the menu, so contacts (added on first open) and call history (empty
+ * until the first call) would never become accessible. Mark all entries
+ * with a submenu, also empty ones, like GTK shows them.
+ */
+static void indicator_mark_submenus(GtkWidget *menu, DbusmenuMenuitem *root)
+{
+	GList *widgets = gtk_container_get_children(GTK_CONTAINER(menu));
+	GList *items = dbusmenu_menuitem_get_children(root);
+	GList *w, *i;
+
+	if (g_list_length(widgets) != g_list_length(items)) {
+		warning("gtk: tray menu: %u widgets, %u dbusmenu items\n",
+			g_list_length(widgets), g_list_length(items));
+		goto out;
+	}
+
+	for (w = widgets, i = items; w && i; w = w->next, i = i->next) {
+		if (!GTK_IS_MENU_ITEM(w->data) ||
+		    !gtk_menu_item_get_submenu(GTK_MENU_ITEM(w->data)))
+			continue;
+
+		dbusmenu_menuitem_property_set(DBUSMENU_MENUITEM(i->data),
+				DBUSMENU_MENUITEM_PROP_CHILD_DISPLAY,
+				DBUSMENU_MENUITEM_CHILD_DISPLAY_SUBMENU);
+	}
+
+ out:
+	g_list_free(widgets);
+}
+
+
+static void indicator_init(struct gtk_mod *mod)
+{
+	GObject *server = NULL;
+	GObject *root = NULL;
+
+	gtk_widget_show_all(mod->app_menu);
+	app_indicator_set_menu(mod->indicator, GTK_MENU(mod->app_menu));
+
+	g_object_get(mod->indicator, "dbus-menu-server", &server, NULL);
+	if (server) {
+		g_object_get(server, "root-node", &root, NULL);
+		g_object_unref(server);
+	}
+
+	if (root) {
+		indicator_mark_submenus(mod->app_menu,
+					DBUSMENU_MENUITEM(root));
+		g_signal_connect(root, "about-to-show",
+				 G_CALLBACK(indicator_on_about_to_show), mod);
+		g_signal_connect(root, "event::opened",
+				 G_CALLBACK(indicator_on_opened), mod);
+		g_object_unref(root);
+	}
+	else {
+		warning("gtk: tray menu has no dbusmenu root\n");
+	}
+
+	g_signal_connect(mod->app_menu, "map",
+			 G_CALLBACK(indicator_on_menu_map), mod);
+
+	app_indicator_set_status(mod->indicator, APP_INDICATOR_STATUS_ACTIVE);
+}
+
+
+static bool session_is_wayland(void)
+{
+	const char *type = getenv("XDG_SESSION_TYPE");
+
+#ifdef GDK_WINDOWING_WAYLAND
+	if (GDK_IS_WAYLAND_DISPLAY(gdk_display_get_default()))
+		return true;
+#endif
+	/* GDK may run on Xwayland (GDK_BACKEND=x11) in a Wayland session */
+	if (type && 0 == str_casecmp(type, "wayland"))
+		return true;
+
+	if (type && 0 == str_casecmp(type, "x11"))
+		return false;
+
+	return getenv("WAYLAND_DISPLAY") != NULL;
+}
+
+
+/*
+ * Choose StatusNotifierItem (AppIndicator) or XEmbed (GtkStatusIcon):
+ * Wayland has no XEmbed tray, only proxies (e.g. Plasma's xembedsniproxy),
+ * X11 keeps the XEmbed tray icon as before.
+ */
+static bool tray_use_indicator(const struct gtk_mod *mod, const char **why)
+{
+	switch (mod->tray_icon) {
+
+	case GTK_TRAY_SNI:
+		*why = "gtk_tray_icon sni";
+		return true;
+
+	case GTK_TRAY_XEMBED:
+		*why = "gtk_tray_icon xembed";
+		return false;
+
+	default:
+		break;
+	}
+
+	if (session_is_wayland()) {
+		*why = "Wayland session";
+		return true;
+	}
+
+	*why = "X11 session";
+	return false;
+}
+
+
+/* Create the AppIndicator if chosen, otherwise GtkStatusIcon is used */
+static bool indicator_new(struct gtk_mod *mod)
+{
+	const char *why = "";
+	bool sni = tray_use_indicator(mod, &why);
+
+	info("gtk: tray icon via %s (%s)\n",
+	     sni ? "StatusNotifierItem" : "XEmbed", why);
+	if (!sni)
+		return false;
+
+	/* Same as app_indicator_new(), which logs a deprecation warning
+	 * since libayatana-appindicator 0.5.94.
+	 * The menu is attached in indicator_init() once it is built. */
+	mod->indicator = g_object_new(APP_INDICATOR_TYPE,
+				      "id", "baresip",
+				      "category", "Communications",
+				      "icon-name", "call-start",
+				      NULL);
+	app_indicator_set_title(mod->indicator, "baresip");
+
+#ifdef GDK_WINDOWING_WAYLAND
+	/* Without a StatusNotifierItem host, AppIndicator falls back to a
+	 * GtkStatusIcon, which does not exist on Wayland (only logs GTK
+	 * criticals) */
+	if (GDK_IS_WAYLAND_DISPLAY(gdk_display_get_default()))
+		APP_INDICATOR_GET_CLASS(mod->indicator)->fallback = NULL;
+#endif
+
+	return true;
+}
+#else
+static bool indicator_new(struct gtk_mod *mod)
+{
+	(void)mod;
+	return false;
+}
+#endif
 
 
 static gboolean status_icon_on_button_press(GtkStatusIcon *status_icon,
@@ -963,7 +1524,9 @@ static void mqueue_handler(int id, void *data, void *arg)
 	case MQ_CONNECT:
 		uri = data;
 		err = ua_connect(ua, &call, NULL, uri, VIDMODE_ON);
+		gdk_threads_enter();
 		add_history_menu_item(mod, uri, CALL_OUTGOING, "");
+		gdk_threads_leave();
 		if (err) {
 			gdk_threads_enter();
 			warning_dialog("Call failed",
@@ -984,7 +1547,9 @@ static void mqueue_handler(int id, void *data, void *arg)
 	case MQ_CONNECTATTENDED:
 		ats = data;
 		err = ua_connect(ua, &call, NULL, ats->uri, VIDMODE_ON);
+		gdk_threads_enter();
 		add_history_menu_item(mod, ats->uri, CALL_OUTGOING, "");
+		gdk_threads_leave();
 		if (err) {
 			gdk_threads_enter();
 			warning_dialog("Call failed",
@@ -1032,8 +1597,10 @@ static void mqueue_handler(int id, void *data, void *arg)
 		denotify_incoming_call(mod, call);
 		gdk_threads_leave();
 		err = ua_answer(ua, call, VIDMODE_ON);
+		gdk_threads_enter();
 		add_history_menu_item(mod, call_peeruri(call),
 				CALL_INCOMING, call_peername(call));
+		gdk_threads_leave();
 		if (err) {
 			gdk_threads_enter();
 			warning_dialog("Call failed",
@@ -1107,6 +1674,9 @@ static int gtk_thread(void *arg)
 	struct le *le;
 	GtkIconTheme *theme;
 
+#ifdef USE_APPINDICATOR
+	gdk_threads_set_lock_functions(gdk_lock_enter, gdk_lock_leave);
+#endif
 	gdk_threads_init();
 	gtk_init(0, NULL);
 #ifdef WAYLAND_PRESENT_WAITS
@@ -1152,7 +1722,7 @@ static int gtk_thread(void *arg)
 					G_CALLBACK(menu_on_quit), mod);
 	}
 
-	if (mod->use_status_icon)
+	if (mod->use_status_icon && !indicator_new(mod))
 	{
 		mod->status_icon = NULL;
 		mod->status_icon =
@@ -1270,6 +1840,11 @@ static int gtk_thread(void *arg)
 
 	g_action_map_add_action_entries(G_ACTION_MAP(mod->app),
 			app_entries, G_N_ELEMENTS(app_entries), mod);
+
+#ifdef USE_APPINDICATOR
+	if (mod->indicator)
+		indicator_init(mod);
+#endif
 
 	info("gtk_menu starting\n");
 
@@ -1445,6 +2020,7 @@ static struct aufilt vumeter = {
 
 static int module_init(void)
 {
+	char tray_icon[16];
 	int err;
 
 	mod_obj.clean_number = false;
@@ -1457,6 +2033,23 @@ static int module_init(void)
 		"gtk_use_status_icon", &mod_obj.use_status_icon);
 	conf_get_bool(conf_cur(),
 		"gtk_use_window", &mod_obj.use_window);
+
+	mod_obj.tray_icon = GTK_TRAY_AUTO;
+	if (0 == conf_get_str(conf_cur(), "gtk_tray_icon",
+			      tray_icon, sizeof(tray_icon))) {
+		if (0 == str_casecmp(tray_icon, "sni"))
+			mod_obj.tray_icon = GTK_TRAY_SNI;
+		else if (0 == str_casecmp(tray_icon, "xembed"))
+			mod_obj.tray_icon = GTK_TRAY_XEMBED;
+		else if (0 != str_casecmp(tray_icon, "auto"))
+			warning("gtk: gtk_tray_icon: unknown value '%s', "
+				"using auto\n", tray_icon);
+	}
+#ifndef USE_APPINDICATOR
+	if (mod_obj.tray_icon == GTK_TRAY_SNI)
+		warning("gtk: gtk_tray_icon sni: built without "
+			"AppIndicator, using xembed\n");
+#endif
 
 	err = mqueue_alloc(&mod_obj.mq, mqueue_handler, &mod_obj);
 	if (err)
