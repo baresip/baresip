@@ -186,6 +186,7 @@ set(SRCS
   src/rtprecv.c
   src/rtpstat.c
   src/sdp.c
+  src/sipext.c
   src/sipreq.c
   src/stream.c
   src/stunuri.c

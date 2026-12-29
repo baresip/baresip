@@ -21,8 +21,7 @@ struct ua {
 	struct account *acc;         /**< Account Parameters                 */
 	struct list regl;            /**< List of Register clients           */
 	struct list calls;           /**< List of active calls (struct call) */
-	struct pl extensionv[8];     /**< Vector of SIP extensions           */
-	size_t    extensionc;        /**< Number of SIP extensions           */
+	struct hash *extensions;     /**< SIP extensions                     */
 	char *cuser;                 /**< SIP Contact username               */
 	char *pub_gruu;              /**< SIP Public GRUU                    */
 	char *pub_contact;           /**< Contact URI learned (sipnat=rport) */
@@ -67,6 +66,8 @@ static void ua_destructor(void *arg)
 	}
 
 	list_flush(&ua->hdr_filter);
+	hash_flush(ua->extensions);
+	mem_deref(ua->extensions);
 }
 
 
@@ -80,38 +81,48 @@ int ua_printf(struct re_printf *pf, const struct ua *ua)
 }
 
 
+int ua_add_extension_header(struct ua *ua, const char *header,
+			    const char *name, bool keep)
+{
+       if (!ua || !header || !name)
+               return EINVAL;
+
+       int err = 0;
+       if (!ua->extensions)
+               err = hash_alloc(&ua->extensions, 16);
+
+       if (err)
+	       return err;
+
+       return sipext_add(ua->extensions, header, name, keep);
+}
+
+
+void ua_remove_extension_header(struct ua *ua, const char *header,
+				const char *name)
+{
+	if (!ua)
+		return;
+
+	sipext_remove(ua->extensions, header, name);
+}
+
+
 void ua_add_extension(struct ua *ua, const char *extension)
 {
-	struct pl e;
-
-	if (ua->extensionc >= RE_ARRAY_SIZE(ua->extensionv)) {
-		warning("ua: maximum %zu number of SIP extensions\n",
-			RE_ARRAY_SIZE(ua->extensionv));
-		return;
-	}
-
-	pl_set_str(&e, extension);
-
-	ua->extensionv[ua->extensionc++] = e;
+	(void)ua_add_extension_header(ua, "Supported", extension, true);
 }
 
 
 void ua_remove_extension(struct ua *ua, const char *extension)
 {
-	size_t i;
-	int found = 0;
+	ua_remove_extension_header(ua, "Supported", extension);
+}
 
-	for (i = 0; i < ua->extensionc; i++) {
-		if (found) {
-			ua->extensionv[i-1] = ua->extensionv[i];
-			continue;
-		}
 
-		if (!pl_strcmp(&ua->extensionv[i], extension))
-			found = 1;
-	}
-
-	ua->extensionc -= found;
+struct hash *ua_extensions(const struct ua *ua)
+{
+	return ua ? ua->extensions : NULL;
 }
 
 
@@ -615,23 +626,13 @@ static void call_dtmf_handler(struct call *call, char key, void *arg)
 }
 
 
-static bool require_handler(const struct sip_hdr *hdr,
-			    const struct sip_msg *msg, void *arg)
+static bool notsupported_check(const struct sip_hdr *hdr,
+			       const struct sip_msg *msg, void *arg)
 {
 	struct ua *ua = arg;
-	bool supported = false;
-	size_t i;
 	(void)msg;
 
-	for (i=0; i<ua->extensionc; i++) {
-
-		if (!pl_casecmp(&hdr->val, &ua->extensionv[i])) {
-			supported = true;
-			break;
-		}
-	}
-
-	return !supported;
+	return !sipext_supported(ua->extensions, &hdr->val);
 }
 
 
@@ -737,7 +738,7 @@ void sipsess_conn_handler(const struct sip_msg *msg, void *arg)
 
 	/* Handle Require: header, check for any required extensions */
 	hdr = sip_msg_hdr_apply(msg, true, SIP_HDR_REQUIRE,
-				require_handler, ua);
+				notsupported_check, ua);
 	if (hdr) {
 		info("ua: call from %r rejected with 420"
 			     " -- option-tag '%r' not supported\n",
@@ -1240,7 +1241,8 @@ int ua_alloc(struct ua **uap, const char *aor)
 	if (err)
 		goto out;
 
-	err = ua_cuser_gen(ua);
+	err  = ua_cuser_gen(ua);
+	err |= hash_alloc(&ua->extensions, 16);
 	if (err)
 		goto out;
 
@@ -1288,6 +1290,9 @@ int ua_alloc(struct ua **uap, const char *aor)
 		}
 	}
 
+	if (ua->acc->rel100_mode == REL100_REQUIRED)
+		ua_add_extension_header(ua, "Require", "100rel", true);
+
 	err = create_register_clients(ua);
 	if (err)
 		goto out;
@@ -1320,7 +1325,7 @@ int ua_update_account(struct ua *ua)
 		return EINVAL;
 
 	/* clear extensions and reg clients */
-	ua->extensionc = 0;
+	ua_remove_extension_header(ua, NULL, NULL);
 	list_flush(&ua->regl);
 
 	return create_register_clients(ua);
@@ -2053,44 +2058,10 @@ int ua_print_allowed(struct re_printf *pf, const struct ua *ua)
  */
 int ua_print_supported(struct re_printf *pf, const struct ua *ua)
 {
-	size_t i;
-	int err;
-
 	if (!ua)
 		return 0;
 
-	err = re_hprintf(pf, "Supported:");
-
-	for (i=0; i<ua->extensionc; i++) {
-		err |= re_hprintf(pf, "%s%r",
-				  i==0 ? " " : ",", &ua->extensionv[i]);
-	}
-
-	err |= re_hprintf(pf, "\r\n");
-
-	return err;
-}
-
-
-/**
- * Print the required extensions
- *
- * @param pf  Print function
- * @param ua  User-Agent object
- *
- * @return 0 if success, otherwise errorcode
- */
-int ua_print_require(struct re_printf *pf, const struct ua *ua)
-{
-	int err = 0;
-
-	if (!ua)
-		return 0;
-
-	if (ua->acc->rel100_mode == REL100_REQUIRED)
-		err = re_hprintf(pf, "Require: 100rel\r\n");
-
-	return err;
+	return sipext_print_supported(pf, ua->extensions);
 }
 
 
@@ -2380,4 +2351,13 @@ bool ua_req_check_origin(const struct ua *ua, const struct sip_msg *msg)
 	}
 
 	return false;
+}
+
+
+int ua_transfer_extensions(struct ua *ua, struct hash *h)
+{
+	if (!ua || !h)
+		return EINVAL;
+
+	return sipext_transfer(h, ua->extensions);
 }
