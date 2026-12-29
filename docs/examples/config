@@ -195,6 +195,10 @@ module_app		netroam.so
 #------------------------------------------------------------------------------
 # Module parameters
 
+# SRTP parameters (one suite per line, offered in this order)
+#srtp_suites		AEAD_AES_256_GCM
+#srtp_suites		AES_CM_128_HMAC_SHA1_80
+
 # DTLS SRTP parameters
 #dtls_srtp_use_ec	prime256v1
 
