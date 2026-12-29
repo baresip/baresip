@@ -513,6 +513,10 @@ static int module_init(void)
 	const char *cn = "dtls@baresip";
 	int err;
 
+	if (conf_config()->avt.rxmode == RECEIVE_MODE_THREAD) {
+		warning("dtls_srtp: receive thread not supported\n");
+	}
+
 	err = tls_alloc(&tls, TLS_METHOD_DTLS, NULL, NULL);
 	if (err) {
 		warning("dtls_srtp: failed to create DTLS context (%m)\n",
