@@ -93,6 +93,7 @@ static int verify_account(const struct account *acc)
 	ASSERT_STREQ("outbound", account_sipnat(acc));
 	ASSERT_EQ(0, account_stun_port(acc));
 	ASSERT_TRUE(account_rtcp_mux(acc));
+	ASSERT_TRUE(NULL != account_stun_uri(acc));
 
  out:
 	return err;
@@ -207,6 +208,8 @@ int test_account(void)
 
 	account_set_check_origin(acc, true);
 	account_set_sip_autoanswer(acc, true);
+	account_set_sip_autoredirect(acc, false);
+	account_set_sipansbeep(acc, true);
 
 	err = verify_account(acc);
 	TEST_ERR(err);
