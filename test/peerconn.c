@@ -13,6 +13,7 @@ struct fixture {
 	struct agent *b;
 	struct mqueue *mq;
 	bool terminated;
+	bool offer_sha1;
 };
 
 
@@ -121,6 +122,44 @@ static int agent_handle_sdp(struct agent *ag, enum sdp_type type,
 }
 
 
+/* like a peer whose fingerprint hash is SHA-1 */
+static int sha1_fingerprint(struct mbuf **mbp)
+{
+	const char *p;
+	struct mbuf *mb;
+	struct pl fp;
+	size_t n;
+	int err;
+
+	(*mbp)->pos = 0;
+	p = (const char *)mbuf_buf(*mbp);
+	n = mbuf_get_left(*mbp);
+
+	err = re_regex(p, n, "a=fingerprint:[^\r\n]+", &fp);
+	if (err)
+		return err;
+
+	mb = mbuf_alloc(n + 64);
+	if (!mb)
+		return ENOMEM;
+
+	err = mbuf_printf(mb, "%b%s%b", p, (size_t)(fp.p - p),
+			  "SHA-1 00:11:22:33:44:55:66:77:88:99:"
+			  "aa:bb:cc:dd:ee:ff:00:11:22:33",
+			  fp.p + fp.l, (size_t)(p + n - fp.p - fp.l));
+	if (err) {
+		mem_deref(mb);
+		return err;
+	}
+
+	mb->pos = 0;
+	mem_deref(*mbp);
+	*mbp = mb;
+
+	return 0;
+}
+
+
 static void peerconnection_gather_handler(void *arg)
 {
 	struct agent *ag = arg;
@@ -152,6 +191,11 @@ static void peerconnection_gather_handler(void *arg)
 	if (type == SDP_OFFER) {
 		err = peerconnection_create_offer(ag->pc, &mb);
 		TEST_ERR(err);
+
+		if (ag->fix->offer_sha1) {
+			err = sha1_fingerprint(&mb);
+			TEST_ERR(err);
+		}
 	}
 	else {
 		err = peerconnection_create_answer(ag->pc, &mb);
@@ -237,6 +281,10 @@ static void peerconnection_close_handler(int err, void *arg)
 	else {
 		info("[ %s ] peer connection closed\n", ag->name);
 	}
+
+	/* the webrtc demo releases the peer connection on an error */
+	if (ag->fix->offer_sha1 && err)
+		ag->pc = mem_deref(ag->pc);
 
  out:
 	agent_close(ag, err);
@@ -511,6 +559,55 @@ static bool if_handler(const char *ifname, const struct sa *sa, void *arg)
 	*have_real_ip = true;
 
 	return true;
+}
+
+
+int test_peerconn_sha1(void)
+{
+	struct fixture fix = {.offer_sha1 = true};
+	bool have_real_ip = false;
+	int err;
+
+	net_laddr_apply(baresip_network(), if_handler, &have_real_ip);
+	if (!have_real_ip)
+		return 0;
+
+	if (conf_config()->avt.rxmode == RECEIVE_MODE_THREAD)
+		return 0;
+
+	err  = module_load(".", "dtls_srtp");
+	err |= module_load(".", "ice");
+	err |= module_load(".", "g711");
+	TEST_ERR(err);
+
+	const struct mnat *mnat = mnat_find(baresip_mnatl(), "ice");
+	ASSERT_TRUE(mnat != NULL);
+
+	const struct menc *menc = menc_find(baresip_mencl(), "dtls_srtp");
+	ASSERT_TRUE(menc != NULL);
+
+	err = mqueue_alloc(&fix.mq, mqueue_handler, &fix);
+	TEST_ERR(err);
+	err = agent_alloc(&fix.a, &fix, "A", mnat, menc, true, false, true);
+	TEST_ERR(err);
+	err = agent_alloc(&fix.b, &fix, "B", mnat, menc, true, false, false);
+	TEST_ERR(err);
+
+	err = re_main_timeout(10000);
+	TEST_ERR(err);
+
+	ASSERT_EQ(EPROTO, fix.b->err);
+
+ out:
+	fix.terminated = true;
+	fix.b = mem_deref(fix.b);
+	fix.a = mem_deref(fix.a);
+	mem_deref(fix.mq);
+	module_unload("g711");
+	module_unload("ice");
+	module_unload("dtls_srtp");
+
+	return err;
 }
 
 

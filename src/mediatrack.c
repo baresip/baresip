@@ -263,19 +263,15 @@ void mediatrack_summary(const struct media_track *media)
 }
 
 
-static void mnatconn_handler(struct stream *strm, void *arg)
+static int mnatconn_handler(struct stream *strm, void *arg)
 {
 	struct media_track *media = arg;
-	int err;
 
 	info("mediatrack: ice connected (%s)\n", stream_name(strm));
 
 	media->ice_conn = true;
 
-	err = stream_start_mediaenc(strm);
-	if (err) {
-		media->closeh(err, media->arg);
-	}
+	return stream_start_mediaenc(strm);
 }
 
 
