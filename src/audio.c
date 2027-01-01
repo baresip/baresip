@@ -936,14 +936,22 @@ static int tx_thread(void *arg)
 	struct audio *a = arg;
 	struct autx *tx = &a->tx;
 	uint64_t ts = 0;
+	bool late = false;
 
 	mtx_lock(tx->mtx);
 	while (re_atomic_rlx(&tx->thr.run)) {
 		uint64_t now;
 
-		mtx_unlock(tx->mtx);
-		sys_msleep(4);
-		mtx_lock(tx->mtx);
+		/* A 4 ms sleep can take longer than one packet
+		 * (macOS stretches the timers of a background process). One
+		 * packet per sleep is then slower than real time, so while
+		 * late and with audio waiting, send without sleeping. */
+		if (!late) {
+			mtx_unlock(tx->mtx);
+			sys_msleep(4);
+			mtx_lock(tx->mtx);
+		}
+		late = false;
 
 		if (!re_atomic_rlx(&tx->aubuf_started)) {
 			mtx_unlock(tx->mtx);
@@ -982,6 +990,7 @@ static int tx_thread(void *arg)
 		}
 
 		ts += ptime;
+		late = ts <= now && aubuf_cur_size(tx->aubuf) >= psize;
 
 		/* Exact timing: send Telephony-Events from here.
 		 * Be aware check_telev sets tx->mtx, so it must released!
